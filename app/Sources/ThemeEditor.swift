@@ -1,33 +1,42 @@
 import AppKit
 
 @MainActor
-final class ThemeEditorController: NSViewController, NSTextFieldDelegate {
+final class ThemeEditorController: NSViewController {
     static let palette: [UInt32] = [
         0xFFFFFF, 0xEAEAEA, 0xD6D6D6, 0xC0C0C0, 0x929292, 0x797979, 0x424242, 0x212121, 0x000000,
         0xFEFCFB, 0xFFEFF5, 0xF4DCEF, 0xFDD7DA, 0xFEE7DC, 0xFEFAEB, 0xE5FCEF, 0xE4F5FC, 0xD1D1E9,
         0xF5EEE9, 0xF4B0C7, 0xB589AD, 0xF27D82, 0xFC9E72, 0xF6DD75, 0x4EE7A8, 0x87C5DF, 0x7B7B9A,
-        0x614E6C, 0x7B4A6A, 0x9F5756, 0xBB8355, 0xDCC076, 0xD6D5B5, 0x8DB595, 0x31725C, 0x39577D,
+        0x614E6C, 0x7B4A6A, 0x9F5756, 0xBB8355, 0xDCC076, 0xD6D5B5, 0x8DB595, 0x31725C,
     ]
     private static let columns = 9
     private static let swatchSize: CGFloat = 26
     private static let spacing: CGFloat = 6
     private static let inset: CGFloat = 16
 
-    var onChange: ((NSColor?) -> Void)?
+    var onChange: ((NSColor?, _ live: Bool) -> Void)?
     var onOpacityChange: ((Double) -> Void)?
 
     private var color: NSColor?
+    private var hue: CGFloat = 0.58
+    private var saturation: CGFloat = 0.3
+    private var brightness: CGFloat = 0.9
     private let opacity: Double
     private var swatches: [SwatchView] = []
+    private let customSwatch = SwatchView(color: .clear, symbol: "pencil")
     private let titleLabel = NSTextField.sidebarLabel("Theme", font: .inter(13, weight: .semibold), color: .labelColor)
-    private let hexField = NSTextField()
+    private let backButton = IconButton(symbol: "chevron.left", size: 11, weight: .semibold, toolTip: "Back")
     private let resetButton = NSButton(title: "Reset", target: nil, action: nil)
+    private let grid = FlippedView()
+    private let picker = FlippedView()
+    private let pad = SaturationBrightnessPad()
+    private let hueStrip = HueStrip()
     private let opacitySlider = WaveSlider()
 
     init(color: NSColor?, opacity: Double = 1) {
         self.color = color
         self.opacity = opacity
         super.init(nibName: nil, bundle: nil)
+        if let color { syncHSB(from: color) }
     }
 
     @available(*, unavailable)
@@ -36,50 +45,76 @@ final class ThemeEditorController: NSViewController, NSTextFieldDelegate {
     override func loadView() {
         let size = Self.swatchSize, gap = Self.spacing, inset = Self.inset
         let gridWidth = CGFloat(Self.columns) * size + CGFloat(Self.columns - 1) * gap
-        let rows = Self.palette.count / Self.columns
+        let rows = (Self.palette.count + 1 + Self.columns - 1) / Self.columns
         let gridTop: CGFloat = 42
-        let gridBottom = gridTop + CGFloat(rows) * size + CGFloat(rows - 1) * gap
-        let footerY = gridBottom + gap + 6
-        let sliderY = footerY + 24 + 10
+        let gridHeight = CGFloat(rows) * size + CGFloat(rows - 1) * gap
+        let footerY = gridTop + gridHeight + gap + 6
         let sliderHeight: CGFloat = 40
-        let view = FlippedView(frame: NSRect(x: 0, y: 0, width: gridWidth + 2 * inset, height: sliderY + sliderHeight + inset - 6))
+        let view = FlippedView(frame: NSRect(x: 0, y: 0, width: gridWidth + 2 * inset, height: footerY + sliderHeight + inset - 6))
 
-        titleLabel.frame = NSRect(x: inset, y: 14, width: gridWidth, height: 18)
+        titleLabel.frame = NSRect(x: inset, y: 14, width: gridWidth - 60, height: 18)
         view.addSubview(titleLabel)
 
-        for (index, value) in Self.palette.enumerated() {
-            let swatchColor = Self.color(value)
-            let swatch = SwatchView(color: swatchColor)
-            swatch.frame = NSRect(x: inset + CGFloat(index % Self.columns) * (size + gap),
-                                  y: gridTop + CGFloat(index / Self.columns) * (size + gap),
-                                  width: size, height: size)
-            swatch.toolTip = swatchColor.hexString
-            swatch.onClick = { [weak self] in self?.apply(swatchColor) }
-            view.addSubview(swatch)
-            swatches.append(swatch)
-        }
+        backButton.frame = NSRect(x: inset - 5, y: 12, width: 22, height: 22)
+        backButton.tint = .labelColor
+        backButton.action = { [weak self] in self?.setEditing(false) }
+        backButton.isHidden = true
+        view.addSubview(backButton)
 
         resetButton.bezelStyle = .rounded
-        resetButton.controlSize = .regular
+        resetButton.controlSize = .small
+        resetButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         resetButton.target = self
         resetButton.action = #selector(reset)
         resetButton.sizeToFit()
         let resetWidth = resetButton.frame.width
-        resetButton.frame = NSRect(x: inset + gridWidth - resetWidth, y: footerY, width: resetWidth, height: 24)
-
-        hexField.placeholderString = "#RRGGBB"
-        hexField.bezelStyle = .roundedBezel
-        hexField.focusRingType = .none
-        hexField.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        hexField.target = self
-        hexField.action = #selector(commitHex)
-        hexField.delegate = self
-        hexField.frame = NSRect(x: inset, y: footerY + 1, width: gridWidth - resetWidth - 8, height: 22)
-
-        view.addSubview(hexField)
+        resetButton.frame = NSRect(x: inset + gridWidth - resetWidth, y: 13, width: resetWidth, height: 20)
         view.addSubview(resetButton)
 
-        opacitySlider.frame = NSRect(x: inset, y: sliderY, width: gridWidth, height: sliderHeight)
+        let area = NSRect(x: inset, y: gridTop, width: gridWidth, height: gridHeight)
+        grid.frame = area
+        picker.frame = area
+        picker.isHidden = true
+        view.addSubview(grid)
+        view.addSubview(picker)
+
+        func place(_ swatch: SwatchView, at index: Int) {
+            swatch.frame = NSRect(x: CGFloat(index % Self.columns) * (size + gap),
+                                  y: CGFloat(index / Self.columns) * (size + gap),
+                                  width: size, height: size)
+            grid.addSubview(swatch)
+        }
+        for (index, value) in Self.palette.enumerated() {
+            let swatchColor = Self.color(value)
+            let swatch = SwatchView(color: swatchColor)
+            swatch.toolTip = swatchColor.hexString
+            swatch.onClick = { [weak self] in self?.apply(swatchColor) }
+            place(swatch, at: index)
+            swatches.append(swatch)
+        }
+        customSwatch.toolTip = "Custom Colour"
+        customSwatch.onClick = { [weak self] in self?.setEditing(true) }
+        place(customSwatch, at: Self.palette.count)
+
+        let hueHeight: CGFloat = 16
+        pad.frame = NSRect(x: 0, y: 0, width: gridWidth, height: gridHeight - hueHeight - 10)
+        pad.onChange = { [weak self] s, b in
+            guard let self else { return }
+            self.saturation = s
+            self.brightness = b
+            self.applyPicked()
+        }
+        picker.addSubview(pad)
+
+        hueStrip.frame = NSRect(x: 0, y: gridHeight - hueHeight, width: gridWidth, height: hueHeight)
+        hueStrip.onChange = { [weak self] h in
+            guard let self else { return }
+            self.hue = h
+            self.applyPicked()
+        }
+        picker.addSubview(hueStrip)
+
+        opacitySlider.frame = NSRect(x: inset, y: footerY, width: gridWidth, height: sliderHeight)
         opacitySlider.minValue = Palette.minimumOpacity
         opacitySlider.maxValue = 1
         opacitySlider.label = "Opacity"
@@ -100,32 +135,159 @@ final class ThemeEditorController: NSViewController, NSTextFieldDelegate {
                 blue: CGFloat(value & 0xFF) / 255, alpha: 1)
     }
 
-    private func apply(_ newColor: NSColor?) {
-        color = newColor
-        refresh()
-        onChange?(newColor)
+    private func setEditing(_ editing: Bool) {
+        let shown = editing ? picker : grid
+        let hidden = editing ? grid : picker
+        shown.alphaValue = 0
+        shown.isHidden = false
+        backButton.isHidden = !editing
+        titleLabel.frame.origin.x = Self.inset + (editing ? 18 : 0)
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.15
+            shown.animator().alphaValue = 1
+            hidden.animator().alphaValue = 0
+        }, completionHandler: {
+            MainActor.assumeIsolated {
+                hidden.isHidden = true
+                hidden.alphaValue = 1
+            }
+        })
     }
 
-    @objc private func commitHex() {
-        let text = hexField.stringValue.trimmingCharacters(in: .whitespaces)
-        if text.isEmpty { return }
-        guard let parsed = NSColor(hex: text) else {
-            NSSound.beep()
-            return
-        }
-        apply(parsed)
+    private func syncHSB(from color: NSColor) {
+        guard let c = color.usingColorSpace(.sRGB) else { return }
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        c.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        // Greys and black report hue 0; keep the previous hue so the strip doesn't jump to red.
+        if s > 0.001, b > 0.001 { hue = h }
+        saturation = s
+        brightness = b
+    }
+
+    private func apply(_ newColor: NSColor?) {
+        color = newColor
+        if let newColor { syncHSB(from: newColor) }
+        refresh()
+        onChange?(newColor, false)
+    }
+
+    private func applyPicked() {
+        let picked = NSColor(colorSpace: .sRGB, hue: hue, saturation: saturation, brightness: brightness, alpha: 1)
+        color = picked
+        refresh()
+        onChange?(picked, true)
     }
 
     @objc private func reset() { apply(nil) }
 
     private func refresh() {
         let hex = color?.hexString
-        hexField.stringValue = hex ?? ""
+        var matched = false
         for (index, swatch) in swatches.enumerated() {
             swatch.isSelected = hex == Self.color(Self.palette[index]).hexString
+            matched = matched || swatch.isSelected
         }
+        let custom = matched ? nil : color
+        customSwatch.isSelected = custom != nil
+        customSwatch.fill = custom
         resetButton.isEnabled = color != nil
+        pad.hue = hue
+        pad.saturation = saturation
+        pad.brightness = brightness
+        hueStrip.hue = hue
     }
+}
+
+@MainActor
+final class SaturationBrightnessPad: NSView {
+    var hue: CGFloat = 0 { didSet { if hue != oldValue { needsDisplay = true } } }
+    var saturation: CGFloat = 0 { didSet { if saturation != oldValue { needsDisplay = true } } }
+    var brightness: CGFloat = 1 { didSet { if brightness != oldValue { needsDisplay = true } } }
+    var onChange: ((CGFloat, CGFloat) -> Void)?
+    private static let knob: CGFloat = 18
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8)
+        NSGraphicsContext.saveGraphicsState()
+        path.addClip()
+        NSColor(colorSpace: .sRGB, hue: hue, saturation: 1, brightness: 1, alpha: 1).setFill()
+        bounds.fill()
+        NSGradient(starting: .white, ending: NSColor.white.withAlphaComponent(0))?.draw(in: bounds, angle: 0)
+        NSGradient(starting: NSColor.black.withAlphaComponent(0), ending: .black)?.draw(in: bounds, angle: 90)
+        NSGraphicsContext.restoreGraphicsState()
+        let edge = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7.5, yRadius: 7.5)
+        edge.lineWidth = 1
+        NSColor.labelColor.withAlphaComponent(0.12).setStroke()
+        edge.stroke()
+
+        let r = Self.knob / 2
+        let center = NSPoint(x: r + saturation * (bounds.width - 2 * r), y: r + (1 - brightness) * (bounds.height - 2 * r))
+        drawKnob(at: center, radius: r,
+                 fill: NSColor(colorSpace: .sRGB, hue: hue, saturation: saturation, brightness: brightness, alpha: 1))
+    }
+
+    override func mouseDown(with event: NSEvent) { track(event) }
+    override func mouseDragged(with event: NSEvent) { track(event) }
+
+    private func track(_ event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let r = Self.knob / 2
+        saturation = unit((point.x - r) / max(bounds.width - 2 * r, 1))
+        brightness = 1 - unit((point.y - r) / max(bounds.height - 2 * r, 1))
+        onChange?(saturation, brightness)
+    }
+}
+
+@MainActor
+final class HueStrip: NSView {
+    var hue: CGFloat = 0 { didSet { if hue != oldValue { needsDisplay = true } } }
+    var onChange: ((CGFloat) -> Void)?
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let track = bounds.insetBy(dx: 0, dy: 3)
+        let path = NSBezierPath(roundedRect: track, xRadius: track.height / 2, yRadius: track.height / 2)
+        let stops = (0...6).map { NSColor(colorSpace: .sRGB, hue: CGFloat($0) / 6, saturation: 1, brightness: 1, alpha: 1) }
+        NSGradient(colors: stops)?.draw(in: path, angle: 0)
+
+        let r = bounds.height / 2
+        let center = NSPoint(x: r + hue * (bounds.width - 2 * r), y: bounds.midY)
+        drawKnob(at: center, radius: r, fill: NSColor(colorSpace: .sRGB, hue: hue, saturation: 1, brightness: 1, alpha: 1))
+    }
+
+    override func mouseDown(with event: NSEvent) { track(event) }
+    override func mouseDragged(with event: NSEvent) { track(event) }
+
+    private func track(_ event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let r = bounds.height / 2
+        hue = unit((point.x - r) / max(bounds.width - 2 * r, 1))
+        onChange?(hue)
+    }
+}
+
+private func unit(_ value: CGFloat) -> CGFloat { min(max(value, 0), 1) }
+
+@MainActor
+private func drawKnob(at center: NSPoint, radius r: CGFloat, fill: NSColor) {
+    let rect = NSRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r)
+    let knob = NSBezierPath(ovalIn: rect.insetBy(dx: 1.5, dy: 1.5))
+    fill.setFill()
+    knob.fill()
+    knob.lineWidth = 3
+    NSColor.white.setStroke()
+    knob.stroke()
+    let outline = NSBezierPath(ovalIn: rect.insetBy(dx: 0.25, dy: 0.25))
+    outline.lineWidth = 0.5
+    NSColor.black.withAlphaComponent(0.35).setStroke()
+    outline.stroke()
 }
 
 @MainActor
@@ -137,19 +299,41 @@ final class FlippedView: NSView {
 final class SwatchView: HoverView {
     var onClick: (() -> Void)?
     var isSelected = false { didSet { if isSelected != oldValue { needsDisplay = true } } }
-    private let color: NSColor
+    var fill: NSColor? { didSet { if fill != oldValue { needsDisplay = true; updateGlyphTint() } } }
+    private let glyph: NSImageView?
 
-    init(color: NSColor) {
-        self.color = color
+    init(color: NSColor, symbol: String? = nil) {
+        glyph = symbol.map { NSImageView(image: .symbol($0, size: 11, weight: .semibold) ?? NSImage()) }
         super.init(frame: .zero)
+        if let glyph {
+            glyph.imageScaling = .scaleNone
+            addSubview(glyph)
+        } else {
+            fill = color
+        }
+        updateGlyphTint()
     }
 
     override var wantsUpdateLayer: Bool { false }
 
+    override func layout() {
+        super.layout()
+        glyph?.frame = bounds
+    }
+
+    private func updateGlyphTint() {
+        guard let glyph else { return }
+        if let fill {
+            glyph.contentTintColor = fill.isDarkFrame ? .white : .black
+        } else {
+            glyph.contentTintColor = .labelColor
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let ring = NSColor.labelColor
         let disc = NSBezierPath(ovalIn: bounds.insetBy(dx: 4.5, dy: 4.5))
-        color.setFill()
+        (fill ?? ring.withAlphaComponent(0x14 / 255)).setFill()
         disc.fill()
         disc.lineWidth = 1
         ring.withAlphaComponent(0x33 / 255).setStroke()

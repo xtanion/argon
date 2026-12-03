@@ -458,8 +458,8 @@ final class SpacesSettingsPane: SettingsPane, NSTextFieldDelegate {
     private func showThemeEditor() {
         guard let space = selectedSpace, let index = list.selectedIndex else { return }
         let editor = ThemeEditorController(color: space.customColor, opacity: space.opacity)
-        editor.onChange = { [weak self] color in
-            self?.browser?.setColor(color, forSpace: index)
+        editor.onChange = { [weak self] color, live in
+            self?.browser?.setColor(color, forSpace: index, animated: !live)
             self?.reloadList()
             self?.refreshDetail()
         }

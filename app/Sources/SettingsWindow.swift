@@ -17,23 +17,25 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
         var color: NSColor {
             switch self {
-            case .general: return .systemGray
-            case .spaces: return .systemIndigo
+            case .general: return .systemBlue
+            case .spaces: return .systemPurple
             case .links: return .systemTeal
             case .shortcuts: return .systemPink
             case .importing: return .systemOrange
             }
         }
 
-        var symbol: String {
+        var glyph: SettingsGlyph {
             switch self {
-            case .general: return "gearshape"
-            case .spaces: return "square.on.square"
-            case .links: return "arrow.triangle.branch"
-            case .shortcuts: return "keyboard"
-            case .importing: return "square.and.arrow.down"
+            case .general: return .general
+            case .spaces: return .spaces
+            case .links: return .links
+            case .shortcuts: return .shortcuts
+            case .importing: return .importing
             }
         }
+
+        var icon: NSImage { glyph.image(size: 15) }
     }
 
     static let shared = SettingsWindowController()
@@ -270,20 +272,19 @@ final class SettingsSidebarItem: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        iconView.image = NSImage(systemSymbolName: pane.symbol, accessibilityDescription: pane.title)?
-            .withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
-        iconView.imageScaling = .scaleNone
+        iconView.image = pane.icon
+        iconView.contentTintColor = pane.color
+        let tile = SettingsIconTile(iconView, size: 22)
         label.font = .inter(13)
-        for view in [iconView, label] as [NSView] {
+        for view in [tile, label] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 30),
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 20),
-            label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
+            tile.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+            tile.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: tile.trailingAnchor, constant: 8),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         setAccessibilityRole(.radioButton)
@@ -298,7 +299,6 @@ final class SettingsSidebarItem: NSView {
     override var wantsUpdateLayer: Bool { true }
 
     private func refresh() {
-        iconView.contentTintColor = isSelected ? .white : .secondaryLabelColor
         label.textColor = isSelected ? .white : .labelColor
         label.font = .inter(13, weight: isSelected ? .medium : .regular)
         needsDisplay = true
@@ -381,6 +381,63 @@ enum SettingsStyle {
 }
 
 // MARK: Components
+
+// A dark tile in dark mode and a white one in light mode, behind a coloured glyph, as in System Settings.
+@MainActor
+final class SettingsIconTile: NSView {
+    private let gradient = CAGradientLayer()
+
+    init(_ imageView: NSImageView, size: CGFloat) {
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        imageView.imageScaling = .scaleNone
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(imageView)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: size),
+            heightAnchor.constraint(equalToConstant: size),
+            imageView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            imageView.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradient.frame = bounds
+        CATransaction.commit()
+    }
+
+    override func updateLayer() {
+        guard let layer else { return }
+        if gradient.superlayer == nil {
+            gradient.startPoint = CGPoint(x: 0.5, y: 1)
+            gradient.endPoint = CGPoint(x: 0.5, y: 0)
+            layer.insertSublayer(gradient, at: 0)
+        }
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer.cornerRadius = bounds.width * 0.27
+        layer.cornerCurve = .continuous
+        layer.masksToBounds = true
+        layer.borderWidth = 1 / max(window?.backingScaleFactor ?? 2, 1)
+        layer.borderColor = (dark ? NSColor(white: 1, alpha: 0.13) : NSColor(white: 0, alpha: 0.1)).cgColor
+        gradient.colors = (dark
+            ? [NSColor(white: 0.2, alpha: 1), NSColor(white: 0.09, alpha: 1)]
+            : [NSColor(white: 1, alpha: 1), NSColor(white: 0.94, alpha: 1)]).map(\.cgColor)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
 
 @MainActor
 class SettingsSurface: NSView {
@@ -556,6 +613,7 @@ final class SettingsLinkRow: NSView {
     private var hovered = false
 
     private let hasBadge: Bool
+    private var accent: NSColor?
 
     init(title: String, symbol: String, color: NSColor? = nil, action: (() -> Void)? = nil) {
         titleLabel = NSTextField(labelWithString: title)
@@ -565,22 +623,24 @@ final class SettingsLinkRow: NSView {
         wantsLayer = true
         titleLabel.font = SettingsStyle.title
         iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
+            .withSymbolConfiguration(.init(pointSize: hasBadge ? 11 : 13, weight: hasBadge ? .medium : .regular))
+        accent = color
         iconView.imageScaling = .scaleNone
         arrow.image = NSImage(systemSymbolName: hasBadge ? "arrow.right" : "arrow.up.forward", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
         arrow.imageScaling = .scaleNone
-        for view in [iconView, titleLabel, arrow] as [NSView] {
+        let icon: NSView = hasBadge ? SettingsIconTile(iconView, size: 22) : iconView
+        for view in [icon, titleLabel, arrow] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         let inset = SettingsStyle.rowInset
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: hasBadge ? 40 : 38),
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: hasBadge ? 22 : 18),
-            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 10),
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: hasBadge ? 22 : 18),
+            titleLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 10),
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             arrow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
             arrow.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -596,7 +656,7 @@ final class SettingsLinkRow: NSView {
 
     private func refresh() {
         titleLabel.textColor = isEnabled ? .labelColor : .tertiaryLabelColor
-        iconView.contentTintColor = isEnabled ? .secondaryLabelColor : .quaternaryLabelColor
+        iconView.contentTintColor = isEnabled ? accent ?? .secondaryLabelColor : .quaternaryLabelColor
         iconView.alphaValue = isEnabled ? 1 : 0.4
         if !isEnabled {
             arrow.contentTintColor = .quaternaryLabelColor

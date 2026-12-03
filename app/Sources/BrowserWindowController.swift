@@ -542,10 +542,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
         scheduleSave()
     }
 
-    func setColor(_ color: NSColor?, forSpace index: Int) {
+    func setColor(_ color: NSColor?, forSpace index: Int, animated: Bool = true) {
         guard spaces.indices.contains(index) else { return }
         spaces[index].customColor = color
-        if index == activeIndex { applyFrame() }
+        if index == activeIndex { applyFrame(animated: animated) }
         root.commandBar?.frameColor = activeSpace.frameColor
         scheduleSave()
     }
@@ -569,7 +569,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
         guard spaces.indices.contains(index) else { return }
         if index != activeIndex { selectSpace(index) }
         let editor = ThemeEditorController(color: spaces[index].customColor, opacity: spaces[index].opacity)
-        editor.onChange = { [weak self] color in self?.setColor(color, forSpace: index) }
+        editor.onChange = { [weak self] color, live in self?.setColor(color, forSpace: index, animated: !live) }
         editor.onOpacityChange = { [weak self] opacity in self?.setOpacity(opacity, forSpace: index) }
         let popover = NSPopover()
         popover.contentViewController = editor

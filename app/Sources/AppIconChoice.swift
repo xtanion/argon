@@ -1,38 +1,48 @@
 import AppKit
 
 enum AppIconStyle: String, CaseIterable {
-    case argon = "blue", ocean, meadow, dusk, sunset, tide
+    case classic = "blue", ink, cobalt, candyCane = "candy", paper
 
     var title: String {
         switch self {
-        case .argon: "Argon"
-        case .ocean: "Ocean"
-        case .meadow: "Meadow"
-        case .dusk: "Dusk"
-        case .sunset: "Sunset"
-        case .tide: "Tide"
+        case .classic: "Classic"
+        case .ink: "Ink"
+        case .cobalt: "Cobalt"
+        case .candyCane: "Candy Cane"
+        case .paper: "Paper"
         }
     }
 
-    // Logo stroke on the light tile, then on the dark tile.
-    var stroke: (light: UInt32, dark: UInt32) {
+    func tile(dark: Bool) -> (top: UInt32, bottom: UInt32) {
         switch self {
-        case .argon: (0x2A2723, 0xEDE8E0)
-        case .ocean: (0x0A84FF, 0x409CFF)
-        case .meadow: (0x28B44C, 0x30D158)
-        case .dusk: (0x4D62D6, 0x8F9BEB)
-        case .sunset: (0xF4782E, 0xFCA03F)
-        case .tide: (0x204D62, 0x94C7A7)
+        case .classic: dark ? (0x3C3C41, 0x1A1A1D) : (0xFFFFFF, 0xE6E6EB)
+        case .ink: (0x2A2A2E, 0x0E0E10)
+        case .cobalt: (0xFDE8EF, 0xF7D4E0)
+        case .candyCane: (0xFFF8EC, 0xF1E6D2)
+        case .paper: (0xF4EFE6, 0xE4DCCD)
         }
     }
+
+    func mark(dark: Bool) -> (ring: UInt32, core: UInt32) {
+        switch self {
+        case .classic: dark ? (0xF2F2F2, 0xF2F2F2) : (0x111111, 0x111111)
+        case .ink: (0xF2F2F2, 0xF2F2F2)
+        case .cobalt: (0x2F4BDB, 0x3D5AF0)
+        case .candyCane: (0xFFFFFF, 0xD62839)
+        case .paper: (0x2E2B2A, 0x3A4FD0)
+        }
+    }
+
+    var stripe: UInt32? { self == .candyCane ? 0xD62839 : nil }
 
     var wash: [UInt32] {
-        let (light, dark) = stroke
-        return [dark, light, dark]
-    }
-
-    func mark(dark: Bool) -> NSImage? {
-        NSImage(data: Data(AppIcon.logo(stroke: dark ? stroke.dark : stroke.light).utf8))
+        switch self {
+        case .classic: [0xE6E6EB, 0x8E8E93, 0xE6E6EB]
+        case .ink: [0x4A4A50, 0x111111, 0x4A4A50]
+        case .cobalt: [0xF9C9D8, 0x2F4BDB, 0xF9C9D8]
+        case .candyCane: [0xFFC9CF, 0xD62839, 0xFFC9CF]
+        case .paper: [0xEFE9DF, 0x3A4FD0, 0xEFE9DF]
+        }
     }
 }
 
@@ -49,22 +59,9 @@ enum AppIcon {
 
     static func apply() {
         let style = Preferences.appIcon
-        NSApp.applicationIconImage = style == .argon
+        NSApp.applicationIconImage = style == .classic
             ? nil
             : image(style, dark: Palette.isDark(NSApp.effectiveAppearance), size: 512)
-    }
-
-    // Same art as Resources/AppIcon.icon/Assets/logo-*.svg (docs/logo/argon-logo.svg on the 1024 canvas).
-    nonisolated static func logo(stroke: UInt32) -> String {
-        """
-        <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-        <g transform="translate(110.88 105.82) scale(33.7079)" fill="none" stroke="#\(String(format: "%06X", stroke))" stroke-linecap="round">
-        <path stroke-width="1.8" d="M3.2 13.6C3 8.6 6.6 4.4 12.1 4.1c5.2-.3 8.8 3 8.7 7.6-.1 5-4.2 8.4-9.4 8.3-4.5-.1-8-2.6-8.2-6.4z"/>
-        <path stroke-width="1.3" d="M7.4 13.1c-.1-2.6 2-4.7 5-4.8 2.7-.1 4.6 1.6 4.5 3.9-.1 2.5-2.3 4.1-5 4-2.5 0-4.4-1.2-4.5-3.1z"/>
-        <path stroke-width="1.3" d="M11 12.3c0-.8.7-1.4 1.6-1.4.8 0 1.4.5 1.3 1.2 0 .7-.7 1.2-1.5 1.2-.8 0-1.4-.4-1.4-1z"/>
-        </g>
-        </svg>
-        """
     }
 
     static func color(_ hex: UInt32) -> NSColor {
@@ -72,8 +69,57 @@ enum AppIcon {
                 blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
     }
 
-    // The full macOS icon: the rounded tile inside Apple's 1024 grid on the system's default
-    // icon background (what AppIcon.icon gets with no fill of its own), with the mark on it.
+    // Gimbal: a ring with two tilted bands, each bright in front and fading behind.
+    // Same art as Resources/AppIcon.icon/Assets/logo-*.svg on the 1024 canvas.
+    nonisolated static func logo(ring: UInt32, band: UInt32, stripe: UInt32? = nil) -> String {
+        let ring = String(format: "%06X", ring), band = String(format: "%06X", band)
+        let stripes = stripe.map {
+            "<circle r=\"100\" fill=\"none\" stroke=\"#\(String(format: "%06X", $0))\" stroke-width=\"16\" stroke-dasharray=\"15.708 15.708\" transform=\"rotate(-90)\"/>"
+        } ?? ""
+        func fade(_ id: String) -> String {
+            """
+            <linearGradient id="\(id)" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#\(band)"/>\
+            <stop offset="0.5" stop-color="#\(band)" stop-opacity="0.8"/><stop offset="1" stop-color="#\(band)" stop-opacity="0.2"/></linearGradient>
+            """
+        }
+        func ribbon(_ a: Int, _ t: Int, _ s: Int, _ tilt: Int, _ id: String) -> String {
+            """
+            <path transform="rotate(\(tilt))" fill-rule="evenodd" fill="url(#\(id))" d="M-94 0A94 \(a) 0 1 0 94 0A94 \(a) 0 1 0 -94 0Z\
+            M-90 \(s)A90 \(a - t) 0 1 0 90 \(s)A90 \(a - t) 0 1 0 -90 \(s)Z"/>
+            """
+        }
+        return """
+        <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+        <defs>\(fade("back"))\(fade("front"))</defs>
+        <g transform="translate(512 512) scale(2.9789)">
+        <circle r="100" fill="none" stroke="#\(ring)" stroke-width="16"/>\(stripes)
+        \(ribbon(46, 13, 6, 55, "back"))
+        \(ribbon(60, 15, 7, -35, "front"))
+        </g>
+        </svg>
+        """
+    }
+
+    // Graph-paper lines for the Paper tile, twelve cells across.
+    static func drawGrid(in tile: NSRect, clip: NSBezierPath, unit: CGFloat) {
+        NSGraphicsContext.saveGraphicsState()
+        clip.addClip()
+        let lines = NSBezierPath()
+        lines.lineWidth = 2.5 * unit
+        let step = tile.width / 12
+        for index in 1..<12 {
+            let offset = step * CGFloat(index)
+            lines.move(to: NSPoint(x: tile.minX + offset, y: tile.minY))
+            lines.line(to: NSPoint(x: tile.minX + offset, y: tile.maxY))
+            lines.move(to: NSPoint(x: tile.minX, y: tile.minY + offset))
+            lines.line(to: NSPoint(x: tile.maxX, y: tile.minY + offset))
+        }
+        color(0x2E2B2A).withAlphaComponent(0.1).setStroke()
+        lines.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    // The full macOS icon: the rounded tile inside Apple's 1024 grid, with the mark on it.
     static func image(_ style: AppIconStyle, dark: Bool, size: CGFloat) -> NSImage {
         NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
             let unit = rect.width / 1024
@@ -90,10 +136,13 @@ enum AppIcon {
             NSColor.white.setFill()
             shape.fill()
             NSGraphicsContext.restoreGraphicsState()
-            let fill = dark ? (top: color(0x3C3C41), bottom: color(0x1A1A1D)) : (top: color(0xFFFFFF), bottom: color(0xE6E6EB))
-            NSGradient(starting: fill.top, ending: fill.bottom)?.draw(in: shape, angle: 90)
+            let fill = style.tile(dark: dark)
+            NSGradient(starting: color(fill.top), ending: color(fill.bottom))?.draw(in: shape, angle: 90)
+            if style == .paper { drawGrid(in: tile, clip: shape, unit: unit) }
 
-            style.mark(dark: dark)?.draw(in: tile, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            let mark = style.mark(dark: dark)
+            NSImage(data: Data(logo(ring: mark.ring, band: mark.core, stripe: style.stripe).utf8))?
+                .draw(in: tile, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             return true
         }
     }
@@ -120,9 +169,6 @@ final class AppIconBanner: NSView {
         let title = NSTextField(labelWithString: "App Icon")
         title.font = .inter(13, weight: .semibold)
         title.textColor = .labelColor
-        let subtitle = NSTextField(labelWithString: "Shown in the Dock while Argon is running. Follows light and dark mode.")
-        subtitle.font = SettingsStyle.subtitle
-        subtitle.textColor = .secondaryLabelColor
 
         let row = NSStackView()
         row.orientation = .horizontal
@@ -133,16 +179,14 @@ final class AppIconBanner: NSView {
             tiles.append(tile)
             row.addArrangedSubview(tile)
         }
-        for view in [title, subtitle, row] as [NSView] {
+        for view in [title, row] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         NSLayoutConstraint.activate([
             title.topAnchor.constraint(equalTo: topAnchor, constant: 12),
             title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2),
-            subtitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            row.topAnchor.constraint(equalTo: subtitle.bottomAnchor, constant: 8),
+            row.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 10),
             row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
@@ -174,7 +218,7 @@ final class AppIconBanner: NSView {
         let picks = style.wash
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.25)
-        wash.colors = picks.map { AppIcon.color($0).withAlphaComponent(dark ? 0.32 : 0.38).cgColor }
+        wash.colors = picks.map { AppIcon.color($0).withAlphaComponent(dark ? 0.5 : 0.55).cgColor }
         CATransaction.commit()
         var border: CGColor?
         effectiveAppearance.performAsCurrentDrawingAppearance { border = SettingsStyle.cardBorder.cgColor }

@@ -52,7 +52,7 @@ enum Preferences {
     }
 
     static var appIcon: AppIconStyle {
-        get { UserDefaults.standard.string(forKey: "ArgonAppIcon").flatMap(AppIconStyle.init(rawValue:)) ?? .argon }
+        get { UserDefaults.standard.string(forKey: "ArgonAppIcon").flatMap(AppIconStyle.init(rawValue:)) ?? .classic }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "ArgonAppIcon") }
     }
 

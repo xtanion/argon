@@ -1,7 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <g transform="translate(110.88 105.82) scale(33.7079)" fill="none" stroke="#EDE8E0" stroke-linecap="round">
-    <path stroke-width="1.8" d="M3.2 13.6C3 8.6 6.6 4.4 12.1 4.1c5.2-.3 8.8 3 8.7 7.6-.1 5-4.2 8.4-9.4 8.3-4.5-.1-8-2.6-8.2-6.4z"/>
-    <path stroke-width="1.3" d="M7.4 13.1c-.1-2.6 2-4.7 5-4.8 2.7-.1 4.6 1.6 4.5 3.9-.1 2.5-2.3 4.1-5 4-2.5 0-4.4-1.2-4.5-3.1z"/>
-    <path stroke-width="1.3" d="M11 12.3c0-.8.7-1.4 1.6-1.4.8 0 1.4.5 1.3 1.2 0 .7-.7 1.2-1.5 1.2-.8 0-1.4-.4-1.4-1z"/>
-  </g>
+<defs><linearGradient id="back" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F2F2F2"/><stop offset="0.5" stop-color="#F2F2F2" stop-opacity="0.8"/><stop offset="1" stop-color="#F2F2F2" stop-opacity="0.2"/></linearGradient><linearGradient id="front" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F2F2F2"/><stop offset="0.5" stop-color="#F2F2F2" stop-opacity="0.8"/><stop offset="1" stop-color="#F2F2F2" stop-opacity="0.2"/></linearGradient></defs>
+<g transform="translate(512.0 512.0) scale(2.9789)">
+<circle r="100" fill="none" stroke="#F2F2F2" stroke-width="16"/>
+<path transform="rotate(55)" fill-rule="evenodd" d="M-94 0A94 46 0 1 0 94 0A94 46 0 1 0 -94 0ZM-90 6A90 33 0 1 0 90 6A90 33 0 1 0 -90 6Z" fill="url(#back)"/>
+<path transform="rotate(-35)" fill-rule="evenodd" d="M-94 0A94 60 0 1 0 94 0A94 60 0 1 0 -94 0ZM-90 7A90 45 0 1 0 90 7A90 45 0 1 0 -90 7Z" fill="url(#front)"/>
+</g>
 </svg>

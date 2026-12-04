@@ -2,10 +2,19 @@ import AppKit
 
 // Hosts a split's pages, each in its own rounded card with a gap between, as in
 // Arc. Dragging a gap resizes the panes on either side; double-clicking it evens
-// them out.
+// them out. Frameless, the panes meet edge to edge and a pill marks each seam.
 @MainActor
 final class SplitContainerView: NSView {
-    static let gap: CGFloat = 8
+    static let framedGap: CGFloat = 8
+    private var gap: CGFloat { frameless ? 0 : Self.framedGap }
+    var frameless = false {
+        didSet {
+            guard frameless != oldValue else { return }
+            cards.forEach(styleCard)
+            dividers.forEach { $0.showsPill = frameless }
+            needsLayout = true
+        }
+    }
     // No pane gets smaller than this share of the space.
     static let minimumFraction: CGFloat = 0.15
 
@@ -34,12 +43,14 @@ final class SplitContainerView: NSView {
         while cards.count < pages.count {
             let card = ContentCardView()
             card.solidBase = solidBase
+            styleCard(card)
             addSubview(card)
             cards.append(card)
         }
         while dividers.count > max(0, pages.count - 1) { dividers.removeLast().removeFromSuperview() }
         while dividers.count < max(0, pages.count - 1) {
             let divider = SplitDividerView()
+            divider.showsPill = frameless
             let index = dividers.count
             divider.onDrag = { [weak self] point in self?.drag(divider: index, to: point) }
             divider.onEnd = { [weak self] in
@@ -59,6 +70,10 @@ final class SplitContainerView: NSView {
         focusedIndex = focused
         updateFocus()
         needsLayout = true
+    }
+
+    private func styleCard(_ card: ContentCardView) {
+        card.roundedCorners = frameless ? [] : [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
     }
 
     func detachPages() {
@@ -88,7 +103,7 @@ final class SplitContainerView: NSView {
     }
 
     private var length: CGFloat {
-        max(0, (vertical ? bounds.height : bounds.width) - CGFloat(max(0, cards.count - 1)) * Self.gap)
+        max(0, (vertical ? bounds.height : bounds.width) - CGFloat(max(0, cards.count - 1)) * gap)
     }
 
     override func layout() {
@@ -103,11 +118,12 @@ final class SplitContainerView: NSView {
                 : NSRect(x: offset, y: 0, width: size, height: bounds.height)
             offset += size
             if !isLast {
-                let grip: CGFloat = 4
+                // Frameless seams have no gap, so the grab area reaches further into the panes.
+                let grip: CGFloat = frameless ? 5 : 4
                 dividers[index].frame = vertical
-                    ? NSRect(x: 0, y: offset - grip, width: bounds.width, height: Self.gap + 2 * grip)
-                    : NSRect(x: offset - grip, y: 0, width: Self.gap + 2 * grip, height: bounds.height)
-                offset += Self.gap
+                    ? NSRect(x: 0, y: offset - grip, width: bounds.width, height: gap + 2 * grip)
+                    : NSRect(x: offset - grip, y: 0, width: gap + 2 * grip, height: bounds.height)
+                offset += gap
             }
         }
     }
@@ -115,9 +131,9 @@ final class SplitContainerView: NSView {
     private func drag(divider index: Int, to point: NSPoint) {
         guard length > 0, fractions.indices.contains(index + 1) else { return }
         let local = convert(point, from: nil)
-        let before = fractions[..<index].reduce(0, +) * length + CGFloat(index) * Self.gap
+        let before = fractions[..<index].reduce(0, +) * length + CGFloat(index) * gap
         let pair = fractions[index] + fractions[index + 1]
-        let position = (vertical ? local.y : local.x) - Self.gap / 2
+        let position = (vertical ? local.y : local.x) - gap / 2
         var first = (position - before) / length
         first = min(max(first, Self.minimumFraction), pair - Self.minimumFraction)
         fractions[index] = first
@@ -127,24 +143,81 @@ final class SplitContainerView: NSView {
 }
 
 @MainActor
-final class SplitDividerView: NSView {
-    var vertical = false { didSet { window?.invalidateCursorRects(for: self) } }
+final class SplitDividerView: HoverView {
+    var vertical = false {
+        didSet {
+            window?.invalidateCursorRects(for: self)
+            needsLayout = true
+        }
+    }
+    var showsPill = false { didSet { pill.isHidden = !showsPill } }
     var onDrag: ((NSPoint) -> Void)?
     var onEnd: (() -> Void)?
     var onDoubleClick: (() -> Void)?
+    // A capsule centred on the seam; it widens while hovered or dragged.
+    private let pill = NSView()
+    private var dragging = false
 
-    override var mouseDownCanMoveWindow: Bool { false }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        pill.wantsLayer = true
+        pill.isHidden = true
+        pill.layer?.backgroundColor = NSColor(white: 1, alpha: 0.9).cgColor
+        pill.layer?.borderColor = NSColor(white: 0, alpha: 0.18).cgColor
+        pill.layer?.borderWidth = 0.5
+        pill.layer?.shadowColor = NSColor.black.cgColor
+        pill.layer?.shadowOpacity = 0.25
+        pill.layer?.shadowRadius = 3
+        pill.layer?.shadowOffset = .zero
+        addSubview(pill)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateLayer() {}
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: vertical ? .resizeUpDown : .resizeLeftRight)
     }
 
+    override func hoverChanged() { layoutPill(animated: true) }
+
+    override func layout() {
+        super.layout()
+        layoutPill(animated: false)
+    }
+
+    private func layoutPill(animated: Bool) {
+        let thick: CGFloat = isHovered || dragging ? 6 : 4
+        let long: CGFloat = 36
+        let frame = vertical
+            ? NSRect(x: (bounds.width - long) / 2, y: (bounds.height - thick) / 2, width: long, height: thick)
+            : NSRect(x: (bounds.width - thick) / 2, y: (bounds.height - long) / 2, width: thick, height: long)
+        pill.layer?.cornerRadius = thick / 2
+        guard animated, !Motion.reduced else {
+            pill.frame = frame
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.12
+            pill.animator().frame = frame
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 { onDoubleClick?() }
+        dragging = true
+        layoutPill(animated: true)
     }
 
     override func mouseDragged(with event: NSEvent) { onDrag?(event.locationInWindow) }
-    override func mouseUp(with event: NSEvent) { onEnd?() }
+
+    override func mouseUp(with event: NSEvent) {
+        dragging = false
+        layoutPill(animated: true)
+        onEnd?()
+    }
 }
 
 // Shown over the page while a sidebar tab is dragged onto it: the highlighted

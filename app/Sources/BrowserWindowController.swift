@@ -165,6 +165,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
 
     @objc private func framelessChanged(_ notification: Notification) {
         root.frameless = Preferences.frameless
+        splitView.frameless = Preferences.frameless
     }
 
     @objc private func sidebarSideChanged(_ notification: Notification) {
@@ -320,6 +321,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
         root.card.isClear = true
         root.card.show(splitView)
         splitView.solidBase = root.card.solidBase
+        splitView.frameless = root.frameless
         splitView.show(views, vertical: group.vertical, fractions: group.fractions, focused: focused)
         splitView.onResize = { [weak self, weak group] fractions in
             group?.fractions = fractions

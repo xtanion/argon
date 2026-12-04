@@ -201,6 +201,8 @@ Arc-style spaces inside one window: each space is its own tab list, switched wit
   - Remembers the last active tab per space and restores it on switch.
 - **Empty spaces:** a space keeps a hidden placeholder tab when its last tab closes (`KeepSpacesAfterClosing` in `TabStripModel::ExecuteCloseTabs`). The placeholder does not self-close while it is the only tab in its group, and restored placeholders are re-marked from their blank-page URL.
 - **Space bar (`SpaceBarView`):** 40 high at the bottom of the sidebar. Space icons (28 buttons, 18 glyph, 6 apart) centred; New Space (+) on the right. Active space uses `kColorSysOnSurface`, others `kColorToolbarButtonIcon`. Right-click: Edit Space, Delete Space.
+  - Past 3 spaces, only 3 icons show, a window that keeps the active space in the middle where it can. A `<` and `>` chevron sit either side and step to the previous or next space (Option+Cmd+Left/Right); each dims at the end of the list.
+  - Hovering the 3 icons for 120 ms spreads every space across the bar while Downloads and New fade out; the gap, then the buttons, shrink when they do not fit. Leaving the bar collapses it over 160 ms, and hidden icons tuck into their chevron. Reduced motion skips the animation.
 - **Editor (`SpaceEditorBubble`):** name field above an 8-column grid of the 40 space glyphs; changes apply live. Opens after creating a space.
 - **Switching:** click, Ctrl+1..9, or a two-finger horizontal swipe on the sidebar (`VerticalTabStripFocusSwipeController` rotates spaces, no wrap). The tab list slides in from the swipe direction (28, 220ms, ease-out) and fades in.
 - **Group chrome:** space groups have no header, unfocus row or group line in the vertical strip, and do not tint the window (`UpdateFocusModeTheme` skips them).

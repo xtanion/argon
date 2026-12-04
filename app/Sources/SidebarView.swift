@@ -1827,8 +1827,25 @@ final class SpaceBarView: NSView {
     private let downloadGlyph = DownloadGlyph()
     private var downloadsPanel: DownloadsPanel?
     private var panelClosedAt: CFTimeInterval = 0
+    private let previousButton = IconButton(symbol: "chevron.left", size: 9, weight: .semibold, toolTip: "Previous Space (\u{2325}\u{2318}\u{2190})")
+    private let nextButton = IconButton(symbol: "chevron.right", size: 9, weight: .semibold, toolTip: "Next Space (\u{2325}\u{2318}\u{2192})")
+    private var spaceNames: [String] = []
+    private var activeIndex = 0
+    // Past this many spaces the bar shows a window around the active one and spreads out on hover.
+    private static let visibleCount = 3
+    private var isExpanded = false
+    private var expandWork: DispatchWorkItem?
+    private var overflows: Bool { buttons.count > Self.visibleCount }
+
     override init(frame: NSRect) {
         super.init(frame: frame)
+        for chevron in [previousButton, nextButton] {
+            chevron.tint = Palette.faint
+            chevron.isHidden = true
+            addSubview(chevron)
+        }
+        previousButton.action = { [weak self] in self?.sidebar?.controller?.previousSpace(nil) }
+        nextButton.action = { [weak self] in self?.sidebar?.controller?.nextSpace(nil) }
         addButton.action = { [weak self] in self?.toggleAddMenu() }
         addSubview(addButton)
         downloadsButton.action = { [weak self] in self?.toggleDownloads() }
@@ -1890,11 +1907,80 @@ final class SpaceBarView: NSView {
     override var isFlipped: Bool { true }
 
     func button(forSpace index: Int) -> NSView? {
-        guard buttons.indices.contains(index), !buttons[index].isHidden, buttons[index].window != nil else { return nil }
+        guard buttons.indices.contains(index), !buttons[index].isHidden, buttons[index].alphaValue > 0, buttons[index].window != nil else { return nil }
         return buttons[index]
     }
 
+    // Faded-out controls stay in the tree so their frames can animate, but must not take clicks.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        var view = hit
+        while let current = view, current !== self {
+            if current.alphaValue == 0 { return self }
+            view = current.superview
+        }
+        return hit
+    }
+
+    // MARK: Hover expansion
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard overflows, !isExpanded else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if clusterRect.contains(point) {
+            guard expandWork == nil else { return }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.expandWork = nil
+                self.setExpanded(true)
+            }
+            expandWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        } else {
+            cancelExpand()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        cancelExpand()
+        setExpanded(false)
+    }
+
+    private func cancelExpand() {
+        expandWork?.cancel()
+        expandWork = nil
+    }
+
+    private func setExpanded(_ expanded: Bool) {
+        guard expanded != isExpanded else { return }
+        isExpanded = expanded
+        applyLayout(animated: true, duration: expanded ? 0.12 : 0.16)
+    }
+
+    // The three visible space icons, the only region that opens the expanded row.
+    private var clusterRect: NSRect {
+        let window = visibleWindow
+        guard !window.isEmpty else { return .zero }
+        return buttons[window.lowerBound].frame.union(buttons[window.upperBound - 1].frame)
+    }
+
+    // Keeps the active space in the middle where it can, clamped at the ends.
+    private var visibleWindow: Range<Int> {
+        guard overflows else { return 0..<buttons.count }
+        let start = min(max(0, activeIndex - 1), buttons.count - Self.visibleCount)
+        return start..<(start + Self.visibleCount)
+    }
+
     func update(spaces: [Space], activeIndex: Int) {
+        let oldWindow = visibleWindow
+        self.activeIndex = activeIndex
+        spaceNames = spaces.map(\.name)
         while buttons.count > spaces.count { buttons.removeLast().removeFromSuperview() }
         while buttons.count < spaces.count {
             let button = IconButton(symbol: "circle", size: 15)
@@ -1909,11 +1995,18 @@ final class SpaceBarView: NSView {
                 button.setSymbol(SpaceSymbols.displayName(space.symbol, active: index == activeIndex), size: Metrics.spaceBarIconSize, weight: .medium)
             }
             button.tint = index == activeIndex ? Palette.text : Palette.faint
-            button.toolTip = space.name
             button.action = { [weak self] in self?.sidebar?.selectSpace(index) }
             button.menu = spaceMenu(for: index, space: space, canDelete: spaces.count > 1)
         }
-        needsLayout = true
+        if !overflows { cancelExpand(); isExpanded = false }
+        previousButton.isEnabled = activeIndex > 0
+        nextButton.isEnabled = activeIndex < spaces.count - 1
+        // Slide the window when switching spaces moves it, otherwise just lay out.
+        if window != nil, overflows, !isExpanded, oldWindow != visibleWindow, oldWindow.count == visibleWindow.count {
+            applyLayout(animated: true, duration: 0.16)
+        } else {
+            needsLayout = true
+        }
     }
 
     private func spaceMenu(for index: Int, space: Space, canDelete: Bool) -> NSMenu {
@@ -1937,19 +2030,88 @@ final class SpaceBarView: NSView {
 
     override func layout() {
         super.layout()
+        applyLayout(animated: false, duration: 0)
+    }
+
+    private func applyLayout(animated: Bool, duration: TimeInterval) {
         let size = Metrics.spaceButtonSize
+        let gap = Metrics.spaceButtonGap
         let y = bounds.height - Metrics.spaceBarBottomInset - size
-        let total = CGFloat(buttons.count) * size + CGFloat(max(0, buttons.count - 1)) * Metrics.spaceButtonGap
-        var x = (bounds.width - total) / 2
-        for button in buttons {
-            button.frame = NSRect(x: x, y: y, width: size, height: size)
-            x += size + Metrics.spaceButtonGap
-        }
         let edge: CGFloat = 32
         let edgeY = bounds.height - Metrics.spaceBarBottomInset + (size - edge) / 2 - size
+        let chevronWidth: CGFloat = 16
+        let window = visibleWindow
+        let expanded = overflows && isExpanded
+
+        var frames: [NSRect] = []
+        var alphas: [CGFloat] = []
+        var previousFrame = NSRect.zero
+        var nextFrame = NSRect.zero
+        if expanded {
+            // Every space across the full width; tighten the gap, then the buttons, when they do not fit.
+            let available = bounds.width - 2 * Metrics.padding
+            let step = min(size + gap, (available + gap) / CGFloat(buttons.count))
+            let side = min(size, step - 2)
+            let total = CGFloat(buttons.count) * step - (step - side)
+            var x = (bounds.width - total) / 2
+            for _ in buttons {
+                frames.append(NSRect(x: x, y: y + (size - side) / 2, width: side, height: side))
+                alphas.append(1)
+                x += step
+            }
+            previousFrame = NSRect(x: (bounds.width - total) / 2 - chevronWidth, y: y, width: chevronWidth, height: size)
+            nextFrame = NSRect(x: (bounds.width + total) / 2, y: y, width: chevronWidth, height: size)
+        } else {
+            let shown = CGFloat(window.count)
+            let total = shown * size + max(0, shown - 1) * gap
+            let startX = (bounds.width - total) / 2
+            previousFrame = NSRect(x: startX - gap - chevronWidth, y: y, width: chevronWidth, height: size)
+            nextFrame = NSRect(x: startX + total + gap, y: y, width: chevronWidth, height: size)
+            for index in buttons.indices {
+                if window.contains(index) {
+                    frames.append(NSRect(x: startX + CGFloat(index - window.lowerBound) * (size + gap), y: y, width: size, height: size))
+                    alphas.append(1)
+                } else {
+                    // Hidden spaces tuck into the chevron on their side.
+                    let anchor = index < window.lowerBound ? previousFrame : nextFrame
+                    frames.append(NSRect(x: anchor.midX - size / 2, y: y, width: size, height: size))
+                    alphas.append(0)
+                }
+            }
+        }
+
+        for (index, button) in buttons.enumerated() {
+            button.toolTip = alphas[index] > 0 && spaceNames.indices.contains(index) ? spaceNames[index] : nil
+        }
+        let chevronAlpha: CGFloat = overflows && !expanded ? 1 : 0
+        let edgeAlpha: CGFloat = expanded ? 0 : 1
+        previousButton.isHidden = !overflows
+        nextButton.isHidden = !overflows
+
+        let apply = { [self] in
+            for (index, button) in buttons.enumerated() {
+                let target = animated ? button.animator() : button
+                target.frame = frames[index]
+                target.alphaValue = alphas[index]
+            }
+            for (chevron, frame) in [(previousButton, previousFrame), (nextButton, nextFrame)] {
+                let target = animated ? chevron.animator() : chevron
+                target.frame = frame
+                target.alphaValue = chevronAlpha
+            }
+            for control in [addButton, downloadsButton] {
+                (animated ? control.animator() : control).alphaValue = edgeAlpha
+            }
+        }
         addButton.frame = NSRect(x: bounds.width - Metrics.padding - edge, y: edgeY, width: edge, height: edge)
         downloadsButton.frame = NSRect(x: Metrics.padding, y: edgeY, width: edge, height: edge)
         downloadGlyph.frame = downloadsButton.bounds
+        guard animated, !Motion.reduced else { return apply() }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
+            apply()
+        }
     }
 }
 

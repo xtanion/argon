@@ -4,7 +4,9 @@ An Arc-style browser for macOS. A native Swift + AppKit app owns the whole
 interface: sidebar, spaces, command bar and page card. Chromium supplies the
 engine and Chrome's back-end services.
 
-![Argon with its sidebar, favorites, a pinned folder and open tabs](docs/screenshot.png)
+<img width="3320" height="2080" alt="image" src="https://github.com/user-attachments/assets/bfbe5ff1-3202-4fa3-80e0-96a5026aaa0e" />
+
+
 
 See [docs/features.md](docs/features.md) for everything Argon does.
 

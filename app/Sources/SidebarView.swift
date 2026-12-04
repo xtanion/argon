@@ -88,6 +88,7 @@ final class SidebarView: NSView {
         tabList.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(updateListBottomEdge), name: NSView.boundsDidChangeNotification, object: tabScroll.contentView)
         NotificationCenter.default.addObserver(self, selector: #selector(updateListBottomEdge), name: NSView.frameDidChangeNotification, object: tabList)
+        NotificationCenter.default.addObserver(self, selector: #selector(syncListHover), name: NSView.boundsDidChangeNotification, object: tabScroll.contentView)
         tabList.sidebar = self
         spaceBar.sidebar = self
         nowPlaying.sidebar = self
@@ -178,6 +179,16 @@ final class SidebarView: NSView {
         tabList.layoutRows(width: w)
         listBottomEdge.frame = NSRect(x: 0, y: spaceClip.frame.maxY, width: w, height: 1)
         updateListBottomEdge()
+    }
+
+    @objc private func syncListHover() {
+        func walk(_ view: NSView) {
+            for child in view.subviews {
+                (child as? HoverView)?.syncHoverWithPointer()
+                walk(child)
+            }
+        }
+        walk(tabList)
     }
 
     @objc private func updateListBottomEdge() {

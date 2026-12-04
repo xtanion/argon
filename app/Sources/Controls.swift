@@ -42,6 +42,14 @@ class HoverView: NSView {
     }
 
     func hoverChanged() {}
+
+    // Tracking areas only fire when the pointer moves, so a view that scrolls or slides
+    // under a still pointer keeps its old hover state until this re-checks it.
+    func syncHoverWithPointer() {
+        guard let window, window.isKeyWindow, !isHiddenOrHasHiddenAncestor else { return setHovered(false) }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        setHovered(visibleRect.contains(point))
+    }
 }
 
 @MainActor

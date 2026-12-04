@@ -1037,14 +1037,15 @@ final class TabListView: NSView {
             indicator.isHidden = true
             highlightedFolder?.isDropTarget = false
             highlightedFolder = nil
+            let slot = row.landingSlot(at: point.x - row.frame.minX)
             row.isDropTarget = true
-            row.previewPane = tab
+            row.previewSlot = slot
             splitTargetRow = row
-            tick("join \(ObjectIdentifier(row.tab).hashValue)")
+            tick("join \(ObjectIdentifier(row.tab).hashValue) \(slot)")
             return
         }
         splitTargetRow?.isDropTarget = false
-        splitTargetRow?.previewPane = nil
+        splitTargetRow?.previewSlot = nil
         splitTargetRow = nil
         let target = dropTarget(for: item, at: point)
         dropTarget = target?.drop
@@ -1078,7 +1079,7 @@ final class TabListView: NSView {
         highlightedFolder?.isDropTarget = false
         highlightedFolder = nil
         splitTargetRow?.isDropTarget = false
-        splitTargetRow?.previewPane = nil
+        splitTargetRow?.previewSlot = nil
         splitTargetRow = nil
     }
 
@@ -1097,7 +1098,7 @@ final class TabListView: NSView {
     private func endDrag(_ item: SidebarItem, row: NSView) {
         ghost?.removeFromSuperview()
         ghost = nil
-        let joinTarget = splitTargetRow?.tab
+        let joinTarget = splitTargetRow.map { ($0.tab, $0.previewSlot ?? 1) }
         clearListTarget()
         row.alphaValue = 1
         let target = dropTarget
@@ -1112,7 +1113,7 @@ final class TabListView: NSView {
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
         } else if case .tab(let tab) = item, let joinTarget {
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-            sidebar?.controller?.joinSplit(tab, onto: joinTarget)
+            sidebar?.controller?.joinSplit(tab, onto: joinTarget.0, at: joinTarget.1)
         } else if let favorite, case .tab(let tab) = item {
             sidebar?.controller?.addFavorite(tab, at: favorite)
         } else if let target {
@@ -1557,13 +1558,18 @@ final class TabRowView: HoverView {
     weak var focusedPane: BrowserTab?
     private var segments: [SplitSegmentView] = []
     private var isSplit: Bool { splitTabs.count > 1 }
-    // While a tab is dragged onto this row, the row previews the split it would make, with that tab faded in its landing spot.
-    weak var previewPane: BrowserTab? { didSet { if previewPane !== oldValue { refresh() } } }
-    private var shownPanes: [BrowserTab] {
-        let panes = isSplit ? splitTabs : [tab]
-        return previewPane.map { panes + [$0] } ?? panes
+    // While a tab is dragged onto this row, a bright empty card marks the slot it would land in.
+    var previewSlot: Int? { didSet { if previewSlot != oldValue { refresh() } } }
+    private var basePanes: [BrowserTab] { isSplit ? splitTabs : [tab] }
+    private var showsSegments: Bool { isSplit || previewSlot != nil }
+
+    // The slot a dropped tab takes: before the first pane whose middle is right of x.
+    func landingSlot(at x: CGFloat) -> Int {
+        let panes = basePanes.count
+        let left = 4 + indent
+        let width = max(1, bounds.width - 4 - left) / CGFloat(panes)
+        return (0..<panes).filter { left + (CGFloat($0) + 0.5) * width < x }.count
     }
-    private var showsSegments: Bool { shownPanes.count > 1 }
 
     private let iconView = NSImageView()
     private let spinner = LoadingRing()
@@ -1639,21 +1645,26 @@ final class TabRowView: HoverView {
     }
 
     func refresh() {
-        let panes = shownPanes
-        let segmented = panes.count > 1
+        let panes = basePanes
+        let segmented = showsSegments
+        let count = segmented ? panes.count + (previewSlot == nil ? 0 : 1) : 0
         for view in [iconView, titleLabel] as [NSView] { view.isHidden = segmented }
-        while segments.count > (segmented ? panes.count : 0) { segments.removeLast().removeFromSuperview() }
-        while segmented, segments.count < panes.count {
+        while segments.count > count { segments.removeLast().removeFromSuperview() }
+        while segments.count < count {
             let segment = SplitSegmentView()
             addSubview(segment)
             segments.append(segment)
         }
         if segmented {
+            var next = 0
             for (index, segment) in segments.enumerated() {
-                let pane = panes[index]
-                let incoming = pane === previewPane
-                segment.update(pane, focused: incoming || (previewPane == nil && isActive && pane === focusedPane))
-                segment.alphaValue = incoming ? 0.55 : 1
+                if index == previewSlot {
+                    segment.showPlaceholder()
+                    continue
+                }
+                let pane = panes[next]
+                next += 1
+                segment.update(pane, focused: previewSlot == nil && isActive && pane === focusedPane)
                 segment.onClose = { [weak self, weak pane] in
                     guard let pane else { return }
                     self?.sidebar?.close(pane)
@@ -1694,7 +1705,7 @@ final class TabRowView: HoverView {
     override func updateLayer() {
         layer?.cornerRadius = Metrics.rowRadius
         layer?.cornerCurve = .continuous
-        layer?.backgroundColor = isActive || isDropTarget ? Palette.tabActive.cgColor : (isHovered || isSelected ? Palette.tabHover.cgColor : nil)
+        layer?.backgroundColor = isActive ? Palette.tabActive.cgColor : (isHovered || isSelected || isDropTarget ? Palette.tabHover.cgColor : nil)
     }
 
     override func hoverChanged() {
@@ -1703,7 +1714,7 @@ final class TabRowView: HoverView {
     }
 
     private func updateCloseButton() {
-        segments.forEach { $0.showsClose = isHovered && previewPane == nil }
+        segments.forEach { $0.showsClose = isHovered && previewSlot == nil }
         closeButton.isHidden = showsSegments || !isHovered || (tab.isPinned && !tab.isLoaded)
         closeButton.toolTip = tab.isPinned ? "Unload Tab" : "Close Tab"
         needsLayout = true
@@ -1842,6 +1853,7 @@ final class SplitSegmentView: NSView {
     private let titleLabel = NSTextField.sidebarLabel()
     private let closeButton = IconButton(symbol: "xmark", size: 11, toolTip: "Close Tab")
     private var focused = false
+    private var placeholder = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -1865,7 +1877,17 @@ final class SplitSegmentView: NSView {
         return closeButton.frame.contains(convert(point, from: superview)) ? closeButton : nil
     }
 
+    // A bright empty card: where a dragged tab will land.
+    func showPlaceholder() {
+        placeholder = true
+        focused = false
+        showsClose = false
+        updateColors()
+        needsLayout = true
+    }
+
     func update(_ tab: BrowserTab, focused: Bool) {
+        placeholder = false
         self.focused = focused
         titleLabel.stringValue = tab.title
         titleLabel.textColor = focused ? Palette.text : Palette.icon
@@ -1882,7 +1904,7 @@ final class SplitSegmentView: NSView {
     }
 
     private func updateColors() {
-        layer?.backgroundColor = cg(focused ? Palette.tabActive : Palette.tabHover)
+        layer?.backgroundColor = cg(placeholder ? Palette.white(0x50) : focused ? Palette.tabActive : Palette.tabHover)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1899,7 +1921,8 @@ final class SplitSegmentView: NSView {
         let right = closeButton.isHidden ? bounds.width - 6 : closeButton.frame.minX - 2
         // Narrow panes show only their favicon, centred in the space left of the close button.
         let showsTitle = right >= icon + 40
-        titleLabel.isHidden = !showsTitle
+        titleLabel.isHidden = placeholder || !showsTitle
+        iconView.isHidden = placeholder
         let iconX = showsTitle ? 8 : max(2, (right - icon) / 2)
         iconView.frame = NSRect(x: iconX, y: (h - icon) / 2, width: icon, height: icon)
         let titleX = iconView.frame.maxX + 8

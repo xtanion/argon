@@ -892,9 +892,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
         return (space.split(containing: target)?.tabs.count ?? 1) < SplitGroup.maxPanes
     }
 
-    func joinSplit(_ tab: BrowserTab, onto target: BrowserTab) {
+    // slot is where the tab lands among the target's panes: 0 before the first, panes.count after the last.
+    func joinSplit(_ tab: BrowserTab, onto target: BrowserTab, at slot: Int) {
         guard canJoinSplit(tab, onto: target) else { return NSSound.beep() }
-        openPane(tab, nextTo: activeSpace.split(containing: target)?.tabs.last ?? target)
+        let panes = activeSpace.split(containing: target)?.tabs ?? [target]
+        let index = min(max(slot, 0), panes.count)
+        if index == 0 {
+            openPane(tab, nextTo: panes[0], leading: true)
+        } else {
+            openPane(tab, nextTo: panes[index - 1])
+        }
     }
 
     // Splits tabs picked together in the sidebar, placed where the active one (or the first) sits.

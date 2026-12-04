@@ -255,6 +255,32 @@ final class FavoritesStore {
     }
 }
 
+// Two to four tabs shown side by side or stacked. The tabs keep their place in
+// the sidebar, next to each other, and the sidebar draws them as one row.
+@MainActor
+final class SplitGroup {
+    static let maxPanes = 4
+
+    var tabs: [BrowserTab] {
+        didSet { if fractions.count != tabs.count { resetFractions() } }
+    }
+    var vertical: Bool
+    var fractions: [CGFloat] = []
+    weak var focused: BrowserTab?
+
+    init(tabs: [BrowserTab], vertical: Bool = false) {
+        self.tabs = tabs
+        self.vertical = vertical
+        resetFractions()
+    }
+
+    func contains(_ tab: BrowserTab) -> Bool { tabs.contains { $0 === tab } }
+
+    func resetFractions() {
+        fractions = Array(repeating: 1 / CGFloat(max(1, tabs.count)), count: tabs.count)
+    }
+}
+
 @MainActor
 final class Space {
     var name: String
@@ -271,6 +297,82 @@ final class Space {
     var pinnedCollapsed = false
     var tabs: [BrowserTab] = []
     var activeTab: BrowserTab?
+    var splits: [SplitGroup] = []
+
+    func split(containing tab: BrowserTab) -> SplitGroup? { splits.first { $0.contains(tab) } }
+
+    // Drops tabs that left the sidebar, dissolves splits under two panes, and
+    // gathers each split's tabs, in pane order, where its first tab sits.
+    func normalizeSplits() {
+        let order = pinnedTabs + tabs
+        var claimed = Set<ObjectIdentifier>()
+        for group in splits {
+            group.tabs = group.tabs.filter { tab in
+                !isFavorite(tab) && order.contains { $0 === tab } && claimed.insert(ObjectIdentifier(tab)).inserted
+            }
+            if let focused = group.focused, !group.contains(focused) { group.focused = nil }
+        }
+        splits.removeAll { $0.tabs.count < 2 }
+        for group in splits { gather(group) }
+    }
+
+    // Moves tabs next to the anchor, in the given order, in whichever list the
+    // anchor sits; a tab joining the pinned list is pinned, one joining Today unpinned.
+    func arrange(_ members: [BrowserTab], around anchor: BrowserTab) {
+        guard let position = members.firstIndex(where: { $0 === anchor }) else { return }
+        for tab in members where tab !== anchor {
+            if !removeFromPinned(tab) { tabs.removeAll { $0 === tab } }
+        }
+        var previous = anchor
+        for tab in members[(position + 1)...] {
+            insert(tab, nextTo: previous, after: true)
+            previous = tab
+        }
+        var next = anchor
+        for tab in members[..<position].reversed() {
+            insert(tab, nextTo: next, after: false)
+            next = tab
+        }
+    }
+
+    private func insert(_ tab: BrowserTab, nextTo neighbour: BrowserTab, after: Bool) {
+        if let index = tabs.firstIndex(where: { $0 === neighbour }) {
+            if tab.isPinned { tab.unpin() }
+            tabs.insert(tab, at: after ? index + 1 : index)
+        } else if let location = pinnedLocation(of: .tab(neighbour)) {
+            if !tab.isPinned { tab.pin() }
+            insertPinned(.tab(tab), parent: location.parent, index: after ? location.index + 1 : location.index)
+        }
+    }
+
+    private func gather(_ group: SplitGroup) {
+        guard let anchor = (pinnedTabs + tabs).first(where: { group.contains($0) }) else { return }
+        // The anchor comes first in sidebar order, so removing the other members never shifts its index.
+        if let index = tabs.firstIndex(where: { $0 === anchor }) {
+            let end = index + group.tabs.count
+            if end <= tabs.count, zip(tabs[index..<end], group.tabs).allSatisfy({ $0 === $1 }) { return }
+            for tab in group.tabs {
+                if !removeFromPinned(tab) { tabs.removeAll { $0 === tab } }
+                if tab.isPinned { tab.unpin() }
+            }
+            tabs.insert(contentsOf: group.tabs, at: min(index, tabs.count))
+            return
+        }
+        guard let location = pinnedLocation(of: .tab(anchor)) else { return }
+        let siblings = location.parent?.children ?? pinned
+        let end = location.index + group.tabs.count
+        if end <= siblings.count, zip(siblings[location.index..<end], group.tabs).allSatisfy({ item, tab in
+            if case .tab(let sibling) = item { return sibling === tab }
+            return false
+        }) { return }
+        for tab in group.tabs {
+            if !removeFromPinned(tab) { tabs.removeAll { $0 === tab } }
+        }
+        for (offset, tab) in group.tabs.enumerated() {
+            if !tab.isPinned { tab.pin() }
+            insertPinned(.tab(tab), parent: location.parent, index: location.index + offset)
+        }
+    }
 
     // Favorites belong to the profile, so spaces sharing a profile share them.
     var favorites: [BrowserTab] {
@@ -415,6 +517,15 @@ struct SavedState: Codable, Sendable {
         var pinnedCollapsed: Bool? = nil
         var opacity: Double? = nil
         var id: String? = nil
+        var splits: [SavedSplit]? = nil
+    }
+
+    // Members index into the space's pinned tabs followed by its saved Today tabs, as `active` does.
+    struct SavedSplit: Codable, Sendable {
+        var members: [Int]
+        var vertical: Bool
+        var fractions: [Double]?
+        var focused: Int?
     }
 
     var spaces: [SavedSpace]

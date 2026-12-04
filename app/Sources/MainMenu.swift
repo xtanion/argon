@@ -129,6 +129,13 @@ enum MainMenu {
             menu.addItem(withTitle: "Clear Unpinned Tabs", action: #selector(BrowserWindowController.clearUnpinnedTabs(_:)), keyEquivalent: "k")
                 .keyEquivalentModifierMask = [.command, .shift]
             menu.addItem(.separator())
+            menu.addItem(withTitle: "Split View with New Tab", action: #selector(BrowserWindowController.newSplitPane(_:)), keyEquivalent: "=")
+                .keyEquivalentModifierMask = [.control, .shift]
+            menu.addItem(withTitle: "Close Split Pane", action: #selector(BrowserWindowController.closeSplitPane(_:)), keyEquivalent: "-")
+                .keyEquivalentModifierMask = [.control, .shift]
+            menu.addItem(withTitle: "Rotate Split View", action: #selector(BrowserWindowController.rotateSplit(_:)), keyEquivalent: "")
+            menu.addItem(withTitle: "Separate Split View", action: #selector(BrowserWindowController.separateSplit(_:)), keyEquivalent: "")
+            menu.addItem(.separator())
             for index in 0..<9 {
                 let item = menu.addItem(withTitle: index == 8 ? "Last Tab" : "Tab \(index + 1)", action: #selector(BrowserWindowController.selectTabFromMenu(_:)), keyEquivalent: "\(index + 1)")
                 item.tag = index

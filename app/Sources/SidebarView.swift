@@ -690,6 +690,28 @@ final class TabListView: NSView {
     }
     private var tabRows: [ObjectIdentifier: TabRowView] = [:]
     private var folderRows: [ObjectIdentifier: FolderRowView] = [:]
+    // Each split's other tabs, mapped to the first tab, whose row draws the whole split.
+    private var splitLeads: [ObjectIdentifier: BrowserTab] = [:]
+    // Tabs Command-clicked together, in sidebar order, ready to split.
+    private(set) var selection: [BrowserTab] = []
+
+    func toggleSelection(_ tab: BrowserTab) {
+        if let index = selection.firstIndex(where: { $0 === tab }) {
+            selection.remove(at: index)
+        } else {
+            selection.append(tab)
+        }
+        for row in tabRows.values {
+            let rowTab = row.tab
+            row.isSelected = selection.contains { $0 === rowTab }
+        }
+    }
+
+    func clearSelection() {
+        guard !selection.isEmpty else { return }
+        selection = []
+        tabRows.values.forEach { $0.isSelected = false }
+    }
 
     func refreshFolderIcons() { folderRows.values.forEach { $0.refresh() } }
     private var entries: [Entry] = []
@@ -733,6 +755,7 @@ final class TabListView: NSView {
             for (index, item) in items.enumerated() {
                 switch item {
                 case .tab(let tab):
+                    if let group = space.split(containing: tab), group.tabs.first !== tab { continue }
                     built.append(.tab(tab, depth: depth, parent: parent, index: index))
                 case .folder(let folder):
                     built.append(.folder(folder, depth: depth, parent: parent, index: index))
@@ -743,13 +766,22 @@ final class TabListView: NSView {
         walk(space.pinned, depth: 0, parent: nil)
         if space.pinnedCollapsed {
             built = built.filter { entry in
-                if case .tab(let tab, _, _, _) = entry { return tab === active }
+                if case .tab(let tab, _, _, _) = entry {
+                    return tab === active || active.map { space.split(containing: tab)?.contains($0) == true } == true
+                }
                 return false
             }
         }
         rootCount = space.pinned.count
         entries = built
-        todayTabs = space.tabs
+        todayTabs = space.tabs.filter { tab in space.split(containing: tab).map { $0.tabs.first === tab } ?? true }
+        splitLeads = [:]
+        for group in space.splits {
+            guard let lead = group.tabs.first else { continue }
+            for tab in group.tabs.dropFirst() { splitLeads[ObjectIdentifier(tab)] = lead }
+        }
+        let allTabs = space.allTabs
+        selection.removeAll { tab in !allTabs.contains { $0 === tab } || splitLeads[ObjectIdentifier(tab)] != nil }
 
         var liveTabs = Set<ObjectIdentifier>()
         var liveFolders = Set<ObjectIdentifier>()
@@ -769,7 +801,11 @@ final class TabListView: NSView {
                 fresh.append(row)
                 return row
             }()
-            row.isActive = tab === active
+            let panes = space.split(containing: tab)?.tabs ?? []
+            row.splitTabs = panes
+            row.focusedPane = panes.first { $0 === active } ?? space.split(containing: tab)?.focused
+            row.isActive = tab === active || panes.contains { $0 === active }
+            row.isSelected = selection.contains { $0 === tab }
             row.indent = CGFloat(depth) * Metrics.folderIndent
             row.spaceNames = spaceNames
             row.folders = folders
@@ -831,7 +867,8 @@ final class TabListView: NSView {
     }
 
     func refresh(_ tab: BrowserTab) {
-        tabRows[ObjectIdentifier(tab)]?.refresh()
+        let lead = splitLeads[ObjectIdentifier(tab)] ?? tab
+        tabRows[ObjectIdentifier(lead)]?.refresh()
     }
 
     func beginRenaming(_ folder: SidebarFolder) {
@@ -966,6 +1003,19 @@ final class TabListView: NSView {
             return
         }
         favoriteTarget = nil
+        if case .tab(let tab) = item, !host.bounds.contains(hostPoint),
+           host.controller?.updateSplitDrop(at: event.locationInWindow, dragging: tab) == true {
+            dropTarget = nil
+            clearListTarget()
+            tick("split")
+            if let ghost {
+                ghost.setCompact(true)
+                let side = FavoritesGridView.cellHeight
+                ghost.frame = NSRect(x: hostPoint.x - side / 2, y: hostPoint.y - side / 2, width: side, height: side)
+            }
+            return
+        }
+        if case .tab(let tab) = item { _ = host.controller?.updateSplitDrop(at: nil, dragging: tab) }
         if let ghost {
             ghost.setCompact(false)
             let damping: CGFloat = ghostFollowsPointer ? 1 : 0.3
@@ -1026,7 +1076,9 @@ final class TabListView: NSView {
         if favorite != nil || target != nil {
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
         }
-        if let favorite, case .tab(let tab) = item {
+        if case .tab(let tab) = item, sidebar?.controller?.commitSplitDrop(dragging: tab) == true {
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        } else if let favorite, case .tab(let tab) = item {
             sidebar?.controller?.addFavorite(tab, at: favorite)
         } else if let target {
             sidebar?.controller?.drop(item, at: target)
@@ -1463,6 +1515,12 @@ final class TabRowView: HoverView {
     var indent: CGFloat = 0 { didSet { if indent != oldValue { needsLayout = true } } }
     var spaceNames: [String?] = []
     var folders: [(folder: SidebarFolder, depth: Int)] = []
+    var isSelected = false { didSet { if isSelected != oldValue { needsDisplay = true } } }
+    // Set when this row stands for a split: its panes, drawn side by side.
+    var splitTabs: [BrowserTab] = []
+    weak var focusedPane: BrowserTab?
+    private var segments: [SplitSegmentView] = []
+    private var isSplit: Bool { splitTabs.count > 1 }
 
     private let iconView = NSImageView()
     private let spinner = LoadingRing()
@@ -1477,10 +1535,7 @@ final class TabRowView: HoverView {
         super.init(frame: .zero)
         iconView.imageScaling = .scaleProportionallyUpOrDown
         closeButton.isHidden = true
-        closeButton.action = { [weak self] in
-            guard let self else { return }
-            self.sidebar?.close(self.tab)
-        }
+        closeButton.action = { [weak self] in self?.closeRow() }
         audioButton.isHidden = true
         audioButton.action = { [weak self] in
             guard let page = self?.tab.tab else { return }
@@ -1491,10 +1546,39 @@ final class TabRowView: HoverView {
         for view in [iconView, spinnerHost, titleLabel, audioButton, closeButton] as [NSView] { addSubview(view) }
     }
 
+    private var splitGroup: SplitGroup? {
+        guard isSplit else { return nil }
+        return sidebar?.controller?.activeSpace.split(containing: tab)
+    }
+
+    private func closeRow() {
+        if let group = splitGroup {
+            sidebar?.controller?.closeSplit(group)
+        } else {
+            sidebar?.close(tab)
+        }
+    }
+
+    private func pane(at point: NSPoint) -> BrowserTab? {
+        guard isSplit else { return nil }
+        return segments.firstIndex { $0.frame.contains(point) }.flatMap { splitTabs.indices.contains($0) ? splitTabs[$0] : nil }
+    }
+
     override func layout() {
         super.layout()
         let h = bounds.height
         let icon = Metrics.faviconSize
+        if isSplit {
+            let closeSize = Metrics.iconFrame
+            closeButton.frame = NSRect(x: bounds.width - 6 - closeSize, y: (h - closeSize) / 2, width: closeSize, height: closeSize)
+            let left = 4 + indent
+            let right = closeButton.isHidden ? bounds.width - 4 : closeButton.frame.minX - 2
+            let width = max(0, (right - left) / CGFloat(max(1, segments.count)))
+            for (index, segment) in segments.enumerated() {
+                segment.frame = NSRect(x: left + CGFloat(index) * width, y: 3, width: width, height: h - 6)
+            }
+            return
+        }
         iconView.frame = NSRect(x: 10 + indent, y: (h - icon) / 2, width: icon, height: icon)
         let closeSize = Metrics.iconFrame
         closeButton.frame = NSRect(x: bounds.width - 6 - closeSize, y: (h - closeSize) / 2, width: closeSize, height: closeSize)
@@ -1513,6 +1597,24 @@ final class TabRowView: HoverView {
     }
 
     func refresh() {
+        for view in [iconView, titleLabel] as [NSView] { view.isHidden = isSplit }
+        while segments.count > (isSplit ? splitTabs.count : 0) { segments.removeLast().removeFromSuperview() }
+        while isSplit, segments.count < splitTabs.count {
+            let segment = SplitSegmentView()
+            addSubview(segment, positioned: .below, relativeTo: closeButton)
+            segments.append(segment)
+        }
+        if isSplit {
+            for (index, segment) in segments.enumerated() {
+                let pane = splitTabs[index]
+                segment.update(pane, focused: isActive && pane === focusedPane, divided: index > 0)
+            }
+            audioButton.isHidden = true
+            spinnerHost.isHidden = true
+            toolTip = splitTabs.map(\.title).joined(separator: " \u{2502} ")
+            needsLayout = true
+            return
+        }
         titleLabel.stringValue = tab.title
         toolTip = tab.url?.absoluteString
         let audible = tab.tab?.isAudible ?? false
@@ -1541,7 +1643,7 @@ final class TabRowView: HoverView {
     override func updateLayer() {
         layer?.cornerRadius = Metrics.rowRadius
         layer?.cornerCurve = .continuous
-        layer?.backgroundColor = isActive ? Palette.tabActive.cgColor : (isHovered ? Palette.tabHover.cgColor : nil)
+        layer?.backgroundColor = isActive ? Palette.tabActive.cgColor : (isHovered || isSelected ? Palette.tabHover.cgColor : nil)
     }
 
     override func hoverChanged() {
@@ -1550,14 +1652,19 @@ final class TabRowView: HoverView {
     }
 
     private func updateCloseButton() {
-        closeButton.isHidden = !isHovered || (tab.isPinned && !tab.isLoaded)
-        closeButton.toolTip = tab.isPinned ? "Unload Tab" : "Close Tab"
+        closeButton.isHidden = !isHovered || (tab.isPinned && !tab.isLoaded && !isSplit)
+        closeButton.toolTip = isSplit ? "Close Split" : (tab.isPinned ? "Unload Tab" : "Close Tab")
         needsLayout = true
     }
 
     override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.command), !isSplit {
+            list?.toggleSelection(tab)
+            return
+        }
+        list?.clearSelection()
         Motion.press(self, scale: 0.98)
-        sidebar?.select(tab)
+        sidebar?.select(pane(at: convert(event.locationInWindow, from: nil)) ?? focusedPane ?? tab)
         _ = list?.trackDrag(of: .tab(tab), row: self, mouseDown: event)
         Motion.release(self)
     }
@@ -1565,12 +1672,32 @@ final class TabRowView: HoverView {
     override func mouseUp(with event: NSEvent) { Motion.release(self) }
 
     override func otherMouseUp(with event: NSEvent) {
-        if event.buttonNumber == 2 { sidebar?.close(tab) }
+        if event.buttonNumber == 2 { closeRow() }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
         let controller = sidebar?.controller
+        if let group = splitGroup {
+            menu.addItem(ClosureMenuItem("Separate Split View") { controller?.separate(group) })
+            menu.addItem(ClosureMenuItem(group.vertical ? "Show Side by Side" : "Stack Vertically") { controller?.rotate(group) })
+            menu.addItem(.separator())
+        } else if let selection = list?.selection, selection.count >= 2, selection.contains(where: { $0 === tab }) {
+            let item = ClosureMenuItem("Add Split View") { [weak self] in
+                controller?.makeSplit(selection)
+                self?.list?.clearSelection()
+            }
+            item.isEnabled = selection.count <= SplitGroup.maxPanes
+            menu.addItem(item)
+            menu.addItem(.separator())
+        } else if let active = controller?.activeTab, active !== tab,
+                  controller?.activeSpace.split(containing: active)?.contains(tab) != true {
+            menu.addItem(ClosureMenuItem("Open in Split View") { [weak self] in
+                guard let self else { return }
+                controller?.openPane(self.tab, nextTo: active)
+            })
+            menu.addItem(.separator())
+        }
         menu.addItem(ClosureMenuItem("Add to Favorites") { [weak self] in
             guard let self else { return }
             controller?.addFavorite(self.tab)
@@ -1614,6 +1741,11 @@ final class TabRowView: HoverView {
         })
         folderItem.submenu = folderMenu
         menu.addItem(folderItem)
+        if isSplit {
+            menu.addItem(.separator())
+            menu.addItem(ClosureMenuItem("Close Split") { [weak self] in self?.closeRow() })
+            return menu
+        }
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem("Copy Link") { [weak self] in
             guard let url = self?.tab.url else { return }
@@ -1640,6 +1772,71 @@ final class TabRowView: HoverView {
             })
         }
         return menu
+    }
+}
+
+// One pane of a split row: its favicon and title, with a hairline before every pane but the first.
+@MainActor
+final class SplitSegmentView: NSView {
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField.sidebarLabel()
+    private let hairline = NSView()
+    private var focused = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = Metrics.rowRadius - 3
+        layer?.cornerCurve = .continuous
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        hairline.wantsLayer = true
+        for view in [hairline, iconView, titleLabel] { addSubview(view) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func update(_ tab: BrowserTab, focused: Bool, divided: Bool) {
+        self.focused = focused
+        titleLabel.stringValue = tab.title
+        titleLabel.textColor = focused ? Palette.text : Palette.icon
+        if let favicon = tab.favicon {
+            iconView.image = favicon
+            iconView.contentTintColor = nil
+        } else {
+            iconView.image = .symbol("globe", size: 13)
+            iconView.contentTintColor = Palette.icon
+        }
+        hairline.isHidden = !divided
+        updateColors()
+        needsLayout = true
+    }
+
+    private func updateColors() {
+        layer?.backgroundColor = focused ? cg(Palette.tabHover) : nil
+        hairline.layer?.backgroundColor = cg(Palette.divider)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        let icon = Metrics.faviconSize
+        hairline.frame = NSRect(x: -0.5, y: 6, width: 1, height: h - 12)
+        // Narrow panes show only their favicon, centred.
+        let showsTitle = bounds.width >= icon + 40
+        titleLabel.isHidden = !showsTitle
+        let iconX = showsTitle ? 6 : (bounds.width - icon) / 2
+        iconView.frame = NSRect(x: iconX, y: (h - icon) / 2, width: icon, height: icon)
+        let titleX = iconView.frame.maxX + 6
+        titleLabel.frame = NSRect(x: titleX, y: (h - 17) / 2, width: max(0, bounds.width - titleX - 4), height: 17)
     }
 }
 

@@ -105,6 +105,8 @@ final class ContentCardView: NSView {
     }
     // Set while the frame is translucent, so the empty card stays solid instead of showing the desktop.
     var solidBase: NSColor? { didSet { if solidBase != oldValue { updateLayer() } } }
+    // Set while the card hosts a split, whose panes draw their own cards with the frame showing between them.
+    var isClear = false { didSet { if isClear != oldValue { updateLayer() } } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -123,7 +125,9 @@ final class ContentCardView: NSView {
     override func updateLayer() {
         layer?.cornerRadius = isFullBleed || roundedCorners.isEmpty ? 0 : Metrics.cardRadius
         layer?.maskedCorners = roundedCorners
-        if let solidBase {
+        if isClear {
+            layer?.backgroundColor = nil
+        } else if let solidBase {
             layer?.backgroundColor = Palette.opaque(Palette.placeholder, on: solidBase, appearance: effectiveAppearance).cgColor
         } else {
             layer?.backgroundColor = Palette.placeholder.cgColor

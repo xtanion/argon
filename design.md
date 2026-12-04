@@ -208,6 +208,20 @@ Arc-style spaces inside one window: each space is its own tab list, switched wit
 - **Group chrome:** space groups have no header, unfocus row or group line in the vertical strip, and do not tint the window (`UpdateFocusModeTheme` skips them).
 - **Glyphs:** `components/vector_icons/helium_space_*.icon`, a 20 canvas with 1.5 strokes, round caps; registry in `space_icons.cc`.
 
+### Split view (`SplitGroup` in `Model.swift`, `app/Sources/SplitView.swift`)
+
+Arc-style splits: 2 to 4 tabs on screen at once, side by side or stacked.
+
+- **Model:** a `SplitGroup` on the space lists its tabs in pane order, with orientation, pane fractions and the last focused pane. The tabs keep their own places in the sidebar, next to each other; `Space.normalizeSplits` regathers them where the first one sits, drops tabs that left (closed, archived, made a favorite) and dissolves a split under 2 panes. Favorites cannot join a split.
+- **Placement:** a new split sits where the current tab was, so splitting a pinned tab makes a pinned split; tabs joining it are pinned or unpinned to match.
+- **Panes:** each pane is its own rounded card (`ContentCardView`), 8 apart, with the frame showing between; the outer card goes clear (`isClear`). The focused pane has a 1.5 outline at `0x48`. The URL pill, find, reload, history and Cmd+W act on the focused pane; clicking into a pane focuses it.
+- **Resizing:** drag the gap between panes (no pane under 15%); double-click it to even them out.
+- **Sidebar:** a split is one row, split into a segment per pane (favicon and title, hairline between); the focused pane's segment is filled while the split is active. Narrow segments show only the favicon. Clicking a segment opens that pane; the row's close button and middle-click close the whole split; dragging the row moves the split.
+- **Making a split:** Ctrl+Shift+= opens the command bar for a new pane; "Open in Split View" on a tab's menu; Cmd-click 2 to 4 tabs, then "Add Split View"; or drag a tab from the sidebar onto the left or right half of the page.
+- **Leaving:** Ctrl+Shift+- closes the focused pane, and the last one left becomes a normal tab. "Separate Split View" turns every pane back into a tab; "Stack Vertically"/"Show Side by Side" (Tabs › Rotate Split View) switches orientation.
+- **Switching:** Cmd+Option+Up/Down and Cmd+1 to 9 count a split once, landing on its last focused pane.
+- **Persistence:** `SavedSpace.splits`, members indexed like `active` (pinned tabs, then saved Today tabs).
+
 ### Hairline separator (`helium/controls/`)
 
 - `HairlineSeparator(inset = 16, alpha = 0x1F)`: a 0-width (1 device pixel) stroke in `kColorSysOnSurface`, inset on both ends.

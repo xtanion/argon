@@ -2,7 +2,7 @@ import AppKit
 
 // Hosts a split's pages, each in its own rounded card with a gap between, as in
 // Arc. Dragging a gap resizes the panes on either side; double-clicking it evens
-// them out. Frameless, the panes meet edge to edge and a pill marks each seam.
+// them out. A pill marks each seam; frameless, the panes meet edge to edge.
 @MainActor
 final class SplitContainerView: NSView {
     static let framedGap: CGFloat = 8
@@ -11,7 +11,6 @@ final class SplitContainerView: NSView {
         didSet {
             guard frameless != oldValue else { return }
             cards.forEach(styleCard)
-            dividers.forEach { $0.showsPill = frameless }
             needsLayout = true
         }
     }
@@ -50,7 +49,6 @@ final class SplitContainerView: NSView {
         while dividers.count > max(0, pages.count - 1) { dividers.removeLast().removeFromSuperview() }
         while dividers.count < max(0, pages.count - 1) {
             let divider = SplitDividerView()
-            divider.showsPill = frameless
             let index = dividers.count
             divider.onDrag = { [weak self] point in self?.drag(divider: index, to: point) }
             divider.onEnd = { [weak self] in
@@ -150,7 +148,6 @@ final class SplitDividerView: HoverView {
             needsLayout = true
         }
     }
-    var showsPill = false { didSet { pill.isHidden = !showsPill } }
     var onDrag: ((NSPoint) -> Void)?
     var onEnd: (() -> Void)?
     var onDoubleClick: (() -> Void)?
@@ -161,7 +158,6 @@ final class SplitDividerView: HoverView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         pill.wantsLayer = true
-        pill.isHidden = true
         pill.layer?.backgroundColor = NSColor(white: 1, alpha: 0.9).cgColor
         pill.layer?.borderColor = NSColor(white: 0, alpha: 0.18).cgColor
         pill.layer?.borderWidth = 0.5

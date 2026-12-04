@@ -884,6 +884,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
         select(tab)
     }
 
+    // A tab dropped on another tab's row in the sidebar joins that tab's split, or makes one with it.
+    func canJoinSplit(_ tab: BrowserTab, onto target: BrowserTab) -> Bool {
+        let space = activeSpace
+        guard tab !== target, canSplit(tab, in: space), canSplit(target, in: space),
+              space.split(containing: tab) == nil, tab.url != nil || !target.isPinned else { return false }
+        return (space.split(containing: target)?.tabs.count ?? 1) < SplitGroup.maxPanes
+    }
+
+    func joinSplit(_ tab: BrowserTab, onto target: BrowserTab) {
+        guard canJoinSplit(tab, onto: target) else { return NSSound.beep() }
+        openPane(tab, nextTo: activeSpace.split(containing: target)?.tabs.last ?? target)
+    }
+
     // Splits tabs picked together in the sidebar, placed where the active one (or the first) sits.
     func makeSplit(_ tabs: [BrowserTab]) {
         let space = activeSpace

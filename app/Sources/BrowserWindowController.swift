@@ -6,6 +6,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
     private(set) var activeIndex: Int
     private let root = RootView()
     private var displayedTab: BrowserTab?
+    // Every tab on screen: the active tab, or all the panes of its split.
+    private var shownPanes: [BrowserTab] = []
+    private let splitView = SplitContainerView()
+    private var paneMonitor: Any?
+    private var splitsNewPane = false
+    private var splitDropOverlay: SplitDropOverlay?
+    private var splitDropEdge: SplitDropOverlay.Edge?
     private var findBar: FindBarView?
     private var recentlyClosed: [(url: URL, space: ObjectIdentifier)] = []
     private var enteredFullscreenForContent = false
@@ -46,6 +53,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.archiveIdleTabs() }
         TabSleep.shared.start(controller: self)
+        paneMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            self?.focusPane(for: event)
+            return event
+        }
     }
 
     private var archiveTimer: Timer?
@@ -89,10 +100,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
     func profileWillUnload(_ profile: Profile) {
         guard spaces.contains(where: { $0.profile === profile }) else { return }
         let wasActive = activeSpace.profile === profile
-        if wasActive {
-            displayedTab?.tab?.isVisible = false
-            displayedTab = nil
-        }
+        if wasActive { clearDisplay() }
         detach(profile)
         if wasActive { showActiveTab() }
     }
@@ -126,7 +134,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
         var removed: [BrowserTab] = []
         for space in spaces {
             let stale = space.tabs.filter { tab in
-                guard tab !== displayedTab, tab.lastViewed < cutoff else { return false }
+                guard !isDisplayed(tab), tab.lastViewed < cutoff else { return false }
                 if let page = tab.tab, page.isPlayingMedia || page.isInPictureInPicture { return false }
                 return true
             }
@@ -157,6 +165,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
 
     @objc private func framelessChanged(_ notification: Notification) {
         root.frameless = Preferences.frameless
+        splitView.frameless = Preferences.frameless
     }
 
     @objc private func sidebarSideChanged(_ notification: Notification) {
@@ -223,14 +232,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
             if recentlyClosed.count > 25 { recentlyClosed.removeFirst() }
         }
         if !tab.isPinned { space.tabs.removeAll { $0 === tab } }
+        // Closing a pane leaves the rest of its split on screen.
+        let group = space.split(containing: tab)
+        group?.tabs.removeAll { $0 === tab }
         if space.activeTab === tab {
-            space.activeTab = space.allTabs.filter { $0 !== tab && ($0.isLoaded || !$0.isPinned) }
+            space.activeTab = group?.tabs.first ?? space.allTabs.filter { $0 !== tab && ($0.isLoaded || !$0.isPinned) }
                 .max { $0.lastActive < $1.lastActive }
         }
-        if displayedTab === tab {
-            root.card.show(nil)
-            displayedTab = nil
-        }
+        if isDisplayed(tab) { clearDisplay() }
         if tab.isPinned { tab.unload() } else { tab.close() }
         if index == activeIndex { showActiveTab() }
         refreshSidebar(animated: true)
@@ -250,19 +259,30 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
     }
 
     private func showActiveTab() {
+        activeSpace.normalizeSplits()
         let tab = activeSpace.activeTab
+        let group = tab.flatMap { activeSpace.split(containing: $0) }
+        let panes = group?.tabs ?? (tab.map { [$0] } ?? [])
         let changed = displayedTab !== tab
+        let leaving = shownPanes.filter { shown in !panes.contains { $0 === shown } }
+        let arriving = panes.filter { pane in !shownPanes.contains { $0 === pane } }
         if changed {
             displayedTab?.lastViewed = Date()
             closeFindBar(focusPage: false)
-            enterAutoPictureInPicture(leaving: displayedTab)
-            displayedTab?.captureSnapshot()
-            displayedTab?.tab?.isVisible = false
-            displayedTab = tab
-            exitAutoPictureInPicture(returningTo: tab)
         }
+        for pane in leaving {
+            enterAutoPictureInPicture(leaving: pane)
+            pane.captureSnapshot()
+            pane.tab?.isVisible = false
+        }
+        if changed || !leaving.isEmpty {
+            shownPanes.removeAll { shown in leaving.contains { $0 === shown } }
+            displayedTab = tab
+            arriving.forEach { exitAutoPictureInPicture(returningTo: $0) }
+        }
+        group?.focused = tab
         guard let profile = activeSpace.profile else {
-            root.card.show(nil)
+            showPages([], group: nil, focused: 0)
             sidebar.updateToolbar(for: nil)
             let space = activeSpace
             withProfile(of: space) { [weak self] _ in
@@ -273,18 +293,59 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
             return
         }
         guard let tab else {
-            root.card.show(nil)
+            showPages([], group: nil, focused: 0)
             sidebar.updateToolbar(for: nil)
             return
         }
         tab.lastActive = Date()
         tab.lastViewed = Date()
-        let page = tab.materialize(in: profile)
-        root.card.show(page.view)
-        page.isVisible = true
+        let pages = panes.map { $0.materialize(in: profile) }
+        let focused = panes.firstIndex { $0 === tab } ?? 0
+        let page = pages[focused]
+        showPages(pages.map(\.view), group: group, focused: focused)
+        shownPanes = panes
+        pages.forEach { $0.isVisible = true }
         if root.commandBar == nil { page.focus() }
         sidebar.updateToolbar(for: tab)
         if changed { Application.shared.extensionTabDidActivate(page) }
+    }
+
+    private func showPages(_ views: [NSView], group: SplitGroup?, focused: Int) {
+        guard let group, views.count > 1 else {
+            splitView.detachPages()
+            root.card.isClear = false
+            root.card.show(views.first)
+            if views.isEmpty { shownPanes = [] }
+            return
+        }
+        root.card.isClear = true
+        root.card.show(splitView)
+        splitView.solidBase = root.card.solidBase
+        splitView.frameless = root.frameless
+        splitView.show(views, vertical: group.vertical, fractions: group.fractions, focused: focused)
+        splitView.onResize = { [weak self, weak group] fractions in
+            group?.fractions = fractions
+            self?.scheduleSave()
+        }
+        splitView.onReset = { [weak self, weak group] in
+            group?.resetFractions()
+            self?.showActiveTab()
+            self?.scheduleSave()
+        }
+    }
+
+    // Takes every page off screen; showActiveTab puts the right ones back.
+    private func clearDisplay() {
+        shownPanes.forEach { $0.tab?.isVisible = false }
+        splitView.detachPages()
+        root.card.isClear = false
+        root.card.show(nil)
+        shownPanes = []
+        displayedTab = nil
+    }
+
+    private func isDisplayed(_ tab: BrowserTab) -> Bool {
+        tab === displayedTab || shownPanes.contains { $0 === tab }
     }
 
     // Favorites are shared by every space on the same profile, so the active space wins.
@@ -294,6 +355,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
     }
 
     private func refreshSidebar(animated: Bool = false) {
+        spaces.forEach { $0.normalizeSplits() }
         sidebar.update(spaces: spaces, activeIndex: activeIndex, commandBarOpen: root.commandBar?.mode == .newTab, animated: animated)
         updateNowPlaying()
     }
@@ -407,10 +469,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
     }
 
     private func switchToSpace(_ index: Int) {
-        enterAutoPictureInPicture(leaving: displayedTab)
-        displayedTab?.tab?.isVisible = false
-        displayedTab = nil
-        root.card.show(nil)
+        shownPanes.forEach { enterAutoPictureInPicture(leaving: $0) }
+        clearDisplay()
         activeIndex = index
         applyFrame()
     }
@@ -605,6 +665,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
         } else {
             space.pinned.append(.tab(tab))
         }
+        regroupSplit(of: tab, in: space)
         refreshSidebar(animated: true)
         scheduleSave()
     }
@@ -640,6 +701,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
             if tab.isPinned { tab.unpin() }
             space.tabs.insert(tab, at: min(max(0, index), space.tabs.count))
         }
+        if case .tab(let tab) = item { regroupSplit(of: tab, in: space) }
         refreshSidebar(animated: true)
         scheduleSave()
     }
@@ -651,6 +713,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
         tab.unpin()
         if tab.isLoaded {
             space.tabs.insert(tab, at: 0)
+            regroupSplit(of: tab, in: space)
         } else {
             if space.activeTab === tab { space.activeTab = nil }
             tab.close()
@@ -735,10 +798,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
             space.removeFolder(folder)
             for tab in tabs {
                 if space.activeTab === tab { space.activeTab = nil }
-                if self.displayedTab === tab {
-                    self.root.card.show(nil)
-                    self.displayedTab = nil
-                }
+                if self.isDisplayed(tab) { self.clearDisplay() }
                 tab.close()
             }
             if space === self.activeSpace { self.showActiveTab() }
@@ -769,14 +829,192 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
         if let active = space.activeTab, tabs.contains(where: { $0 === active }) {
             space.activeTab = space.pinnedTabs.filter(\.isLoaded).max { $0.lastActive < $1.lastActive }
         }
-        if let shown = displayedTab, tabs.contains(where: { $0 === shown }) {
-            root.card.show(nil)
-            displayedTab = nil
-        }
+        if tabs.contains(where: isDisplayed) { clearDisplay() }
         tabs.forEach { $0.close() }
         showActiveTab()
         refreshSidebar(animated: true)
         scheduleSave()
+    }
+
+    // MARK: Split view
+
+    // A split row moves as one: the rest of its panes follow the tab that was moved.
+    private func regroupSplit(of tab: BrowserTab, in space: Space) {
+        guard let group = space.split(containing: tab), !space.isFavorite(tab) else { return }
+        space.arrange(group.tabs, around: tab)
+    }
+
+    private func canSplit(_ tab: BrowserTab, in space: Space) -> Bool {
+        space.allTabs.contains { $0 === tab } && !space.isFavorite(tab)
+    }
+
+    // Adds a tab to the anchor's split, or makes one with the two, placed where the anchor sits.
+    func openPane(_ tab: BrowserTab, nextTo anchor: BrowserTab, leading: Bool = false) {
+        let space = activeSpace
+        guard tab !== anchor, canSplit(tab, in: space), canSplit(anchor, in: space) else {
+            refuseSplit(anchorIsFavorite: space.isFavorite(anchor))
+            select(tab)
+            return
+        }
+        // A page with no address cannot be pinned, so it cannot join a pinned split.
+        if tab.url == nil, anchor.isPinned {
+            NSSound.beep()
+            select(tab)
+            return
+        }
+        var members = space.split(containing: anchor)?.tabs ?? [anchor]
+        if members.contains(where: { $0 === tab }) {
+            select(tab)
+            return
+        }
+        guard members.count < SplitGroup.maxPanes else {
+            root.showToast("A split holds up to \(SplitGroup.maxPanes) tabs", icon: "rectangle.split.2x1")
+            select(tab)
+            return
+        }
+        if let old = space.split(containing: tab) { old.tabs.removeAll { $0 === tab } }
+        let position = (members.firstIndex { $0 === anchor } ?? 0) + (leading ? 0 : 1)
+        members.insert(tab, at: position)
+        space.arrange(members, around: anchor)
+        if let group = space.split(containing: anchor) {
+            group.tabs = members
+        } else {
+            space.splits.append(SplitGroup(tabs: members))
+        }
+        select(tab)
+    }
+
+    // A tab dropped on another tab's row in the sidebar joins that tab's split, or makes one with it.
+    func canJoinSplit(_ tab: BrowserTab, onto target: BrowserTab) -> Bool {
+        let space = activeSpace
+        guard tab !== target, canSplit(tab, in: space), canSplit(target, in: space),
+              space.split(containing: tab) == nil, tab.url != nil || !target.isPinned else { return false }
+        return (space.split(containing: target)?.tabs.count ?? 1) < SplitGroup.maxPanes
+    }
+
+    // slot is where the tab lands among the target's panes: 0 before the first, panes.count after the last.
+    func joinSplit(_ tab: BrowserTab, onto target: BrowserTab, at slot: Int) {
+        guard canJoinSplit(tab, onto: target) else { return NSSound.beep() }
+        let panes = activeSpace.split(containing: target)?.tabs ?? [target]
+        let index = min(max(slot, 0), panes.count)
+        if index == 0 {
+            openPane(tab, nextTo: panes[0], leading: true)
+        } else {
+            openPane(tab, nextTo: panes[index - 1])
+        }
+    }
+
+    // Splits tabs picked together in the sidebar, placed where the active one (or the first) sits.
+    func makeSplit(_ tabs: [BrowserTab]) {
+        let space = activeSpace
+        var members: [BrowserTab] = []
+        for tab in tabs where canSplit(tab, in: space) && !members.contains(where: { $0 === tab }) { members.append(tab) }
+        guard members.count >= 2, members.count <= SplitGroup.maxPanes else { return NSSound.beep() }
+        let anchor = members.first { $0 === activeTab } ?? members[0]
+        for tab in members { space.split(containing: tab)?.tabs.removeAll { $0 === tab } }
+        space.arrange(members, around: anchor)
+        space.splits.append(SplitGroup(tabs: members))
+        select(anchor)
+    }
+
+    private func refuseSplit(anchorIsFavorite: Bool) {
+        guard anchorIsFavorite else { return NSSound.beep() }
+        root.showToast("Favorites can't be split", icon: "rectangle.split.2x1")
+    }
+
+    func separate(_ group: SplitGroup) {
+        activeSpace.splits.removeAll { $0 === group }
+        showActiveTab()
+        refreshSidebar(animated: true)
+        scheduleSave()
+    }
+
+    func rotate(_ group: SplitGroup) {
+        group.vertical.toggle()
+        showActiveTab()
+        scheduleSave()
+    }
+
+    func closeSplit(_ group: SplitGroup) {
+        for tab in group.tabs { close(tab) }
+    }
+
+    @objc func newSplitPane(_ sender: Any?) {
+        guard let tab = activeTab else { return newTab(sender) }
+        guard canSplit(tab, in: activeSpace) else { return refuseSplit(anchorIsFavorite: true) }
+        if let group = activeSpace.split(containing: tab), group.tabs.count >= SplitGroup.maxPanes {
+            return root.showToast("A split holds up to \(SplitGroup.maxPanes) tabs", icon: "rectangle.split.2x1")
+        }
+        showCommandBar(.newTab)
+        splitsNewPane = true
+    }
+
+    @objc func closeSplitPane(_ sender: Any?) {
+        guard let tab = activeTab, activeSpace.split(containing: tab) != nil else { return NSSound.beep() }
+        close(tab)
+    }
+
+    @objc func separateSplit(_ sender: Any?) {
+        guard let tab = activeTab, let group = activeSpace.split(containing: tab) else { return NSSound.beep() }
+        separate(group)
+    }
+
+    @objc func rotateSplit(_ sender: Any?) {
+        guard let tab = activeTab, let group = activeSpace.split(containing: tab) else { return NSSound.beep() }
+        rotate(group)
+    }
+
+    // Clicking into another pane focuses it. The click still reaches the page.
+    private func focusPane(for event: NSEvent) {
+        guard event.window === window, shownPanes.count > 1, root.commandBar == nil,
+              let frameView = root.superview,
+              let hit = root.hitTest(frameView.convert(event.locationInWindow, from: nil)),
+              let index = splitView.cards.firstIndex(where: { hit.isDescendant(of: $0) }),
+              shownPanes.indices.contains(index) else { return }
+        let tab = shownPanes[index]
+        guard tab !== activeTab else { return }
+        DispatchQueue.main.async { [weak self] in self?.select(tab) }
+    }
+
+    // While a sidebar tab is dragged over the page, the half under the pointer is where it will split in.
+    func updateSplitDrop(at location: NSPoint?, dragging tab: BrowserTab) -> Bool {
+        let card = root.card
+        guard let location, let anchor = activeTab, anchor !== tab, root.commandBar == nil,
+              canSplit(tab, in: activeSpace), canSplit(anchor, in: activeSpace),
+              activeSpace.split(containing: anchor)?.contains(tab) != true,
+              (activeSpace.split(containing: anchor)?.tabs.count ?? 1) < SplitGroup.maxPanes,
+              card.bounds.contains(card.convert(location, from: nil)) else {
+            endSplitDrop()
+            return false
+        }
+        let point = card.convert(location, from: nil)
+        let overlay = splitDropOverlay ?? {
+            let overlay = SplitDropOverlay(frame: card.bounds)
+            overlay.autoresizingMask = [.width, .height]
+            card.addSubview(overlay)
+            splitDropOverlay = overlay
+            return overlay
+        }()
+        let edge: SplitDropOverlay.Edge = point.x < card.bounds.midX ? .leading : .trailing
+        if edge != splitDropEdge { overlay.show(edge) }
+        splitDropEdge = edge
+        return true
+    }
+
+    func commitSplitDrop(dragging tab: BrowserTab) -> Bool {
+        guard let edge = splitDropEdge, let anchor = activeTab else {
+            endSplitDrop()
+            return false
+        }
+        endSplitDrop()
+        openPane(tab, nextTo: anchor, leading: edge == .leading)
+        return true
+    }
+
+    private func endSplitDrop() {
+        splitDropOverlay?.removeFromSuperview()
+        splitDropOverlay = nil
+        splitDropEdge = nil
     }
 
     // MARK: Command bar
@@ -791,6 +1029,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
     }
 
     func dismissCommandBar() {
+        splitsNewPane = false
         guard root.commandBar != nil else { return }
         root.commandBar = nil
         refreshSidebar()
@@ -799,8 +1038,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
 
     func commandBar(_ bar: CommandBarView, open url: URL) {
         let mode = bar.mode
+        let splitting = splitsNewPane
         dismissCommandBar()
-        if mode == .editURL, let tab = activeTab, let page = tab.tab {
+        if splitting, let anchor = activeTab {
+            openPane(openTab(matching: url) ?? openTab(url, foreground: false), nextTo: anchor)
+        } else if mode == .editURL, let tab = activeTab, let page = tab.tab {
             page.load(url)
             page.focus()
         } else if let existing = openTab(matching: url) {
@@ -813,13 +1055,20 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
     var commandBarProfile: Profile? { activeSpace.profile }
 
     func commandBarOpenBlank() {
+        let splitting = splitsNewPane
         dismissCommandBar()
-        openTab(nil)
+        let tab = openTab(nil, foreground: !splitting)
+        if splitting, let anchor = activeTab { openPane(tab, nextTo: anchor) }
     }
 
     func commandBar(_ bar: CommandBarView, switchTo tab: BrowserTab) {
+        let splitting = splitsNewPane
         dismissCommandBar()
-        select(tab)
+        if splitting, let anchor = activeTab, spaceIndex(of: tab) == activeIndex {
+            openPane(tab, nextTo: anchor)
+        } else {
+            select(tab)
+        }
     }
 
     func tabsInRecentOrder() -> [(tab: BrowserTab, space: Space)] {
@@ -1170,7 +1419,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
     @objc func selectSpaceFromMenu(_ sender: NSMenuItem) { selectSpace(sender.tag) }
 
     @objc func selectTabFromMenu(_ sender: NSMenuItem) {
-        let tabs = activeSpace.visibleTabs
+        let tabs = switchOrder
         guard !tabs.isEmpty else { return }
         select(sender.tag >= 8 ? tabs[tabs.count - 1] : tabs[min(sender.tag, tabs.count - 1)])
     }
@@ -1207,10 +1456,24 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
     }
 
     private func cycleTab(by delta: Int) {
-        let tabs = activeSpace.visibleTabs
+        let tabs = switchOrder
         guard !tabs.isEmpty else { return }
-        let current = activeTab.flatMap { tab in tabs.firstIndex { $0 === tab } } ?? 0
+        let space = activeSpace
+        let current = activeTab.flatMap { active in
+            let group = space.split(containing: active)
+            return tabs.firstIndex { $0 === active || group?.contains($0) == true }
+        } ?? 0
         select(tabs[(current + delta + tabs.count) % tabs.count])
+    }
+
+    // Visible tabs with each split counted once, as its last focused pane.
+    private var switchOrder: [BrowserTab] {
+        let space = activeSpace
+        return space.visibleTabs.compactMap { tab in
+            guard let group = space.split(containing: tab) else { return tab }
+            guard group.tabs.first === tab else { return nil }
+            return group.focused ?? tab
+        }
     }
 
     @objc func nextSpace(_ sender: Any?) { switchSpace(by: 1) }
@@ -1232,9 +1495,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
             guard let self, let profile, let index = self.spaces.firstIndex(where: { $0 === space }) else { return }
             let isActive = index == self.activeIndex
             if isActive {
-                self.displayedTab?.tab?.isVisible = false
-                self.displayedTab = nil
-                self.root.card.show(nil)
+                self.clearDisplay()
             }
             let sharesProfile = self.spaces.contains { $0 !== space && $0.profileIdentifier == space.profileIdentifier }
             (sharesProfile ? space.pinnedTabs + space.tabs : space.allTabs).forEach { $0.suspend() }
@@ -1404,6 +1665,21 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
         }
     }
 
+    private static func saveSplits(of space: Space) -> [SavedState.SavedSplit]? {
+        let ordered = space.pinnedTabs + space.tabs.filter { $0.url != nil }
+        let saved = space.splits.compactMap { group -> SavedState.SavedSplit? in
+            let members = group.tabs.compactMap { tab in ordered.firstIndex { $0 === tab } }
+            guard members.count == group.tabs.count, members.count >= 2 else { return nil }
+            return SavedState.SavedSplit(
+                members: members,
+                vertical: group.vertical,
+                fractions: group.fractions.map(Double.init),
+                focused: group.focused.flatMap { focused in group.tabs.firstIndex { $0 === focused } }
+            )
+        }
+        return saved.isEmpty ? nil : saved
+    }
+
     func saveNow() {
         let state = SavedState(
             spaces: spaces.map { space in
@@ -1425,7 +1701,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
                     },
                     pinnedCollapsed: space.pinnedCollapsed,
                     opacity: space.opacity < 1 ? space.opacity : nil,
-                    id: space.id
+                    id: space.id,
+                    splits: Self.saveSplits(of: space)
                 )
             },
             activeSpace: activeIndex,

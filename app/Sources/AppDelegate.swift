@@ -30,6 +30,18 @@ final class AppDelegate: NSObject, ApplicationDelegate {
             if let active = saved.active, ordered.indices.contains(active) {
                 space.activeTab = ordered[active]
             }
+            space.splits = (saved.splits ?? []).compactMap { saved in
+                let members = saved.members.filter(ordered.indices.contains).map { ordered[$0] }
+                guard members.count >= 2 else { return nil }
+                let group = SplitGroup(tabs: Array(members.prefix(SplitGroup.maxPanes)), vertical: saved.vertical)
+                if let fractions = saved.fractions, fractions.count == group.tabs.count, fractions.allSatisfy({ $0 > 0 }) {
+                    let total = fractions.reduce(0, +)
+                    group.fractions = fractions.map { CGFloat($0 / total) }
+                }
+                if let focused = saved.focused, group.tabs.indices.contains(focused) { group.focused = group.tabs[focused] }
+                return group
+            }
+            space.normalizeSplits()
             return space
         }
         let activeIndex = spaces.indices.contains(state.activeSpace) ? state.activeSpace : 0

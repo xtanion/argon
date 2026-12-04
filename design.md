@@ -71,6 +71,7 @@ The sidebar toolbar layout (`ShouldUseSidebarToolbar`) also applies in macOS ful
 
 - **Toggle:** Cmd+S or the sidebar button, whenever the sidebar toolbar layout is in use (`BrowserView::ToggleHeliumSidebarHidden`). This replaces collapse-to-icons in that layout.
 - **Resizing:** the sidebar never drags below 190 (`kSidebarMinWidth`). Dragging 40 further (`kSidebarHideDragDistance`) hides it as Cmd+S does, instead of collapsing to icons. When the toolbar row is too narrow for the toggle plus the nav buttons, the toggle drops out first.
+- **Resize handle:** covers the whole 8 gap between the sidebar and the page plus 3 into the page edge, so a press anywhere in the gap resizes rather than moving the window. After 0.35s of hover (or at once on press) a 3 wide grey bar (white `0x80`) fades in, centred in the gap, as in Arc; it stays while dragging.
 - **Hidden:** built on Zen mode with both halves unpinned. The whole sidebar, toolbar included, slides out, leaving only the page.
 - **Traffic lights:** in hidden mode they ride on the card instead of fading. `BrowserFrameViewMac::SetCaptionButtonsOpacity` translates the buttons' titlebar container layer by `-(1 - reveal) * (card width + kSidebarFloatingInset)`. It uses a layer transform because moving the container's bounds makes AppKit re-lay the buttons out against the shifted origin, leaving them displaced. The buttons stay fully opaque until the reveal reaches 0; without a layer they fall back to fading. Outside hidden mode they still fade with the top chrome.
 - **Borders:** only the floating card has an outline (`kColorToolbarContentAreaSeparator`, from `SetFloatingStyleForLayout`). The web contents has no outline or 1px inset when it is not split (`ContentsContainerView::UpdateBorderAndOverlay`), as in Arc; split view keeps its outlines.
@@ -201,10 +202,29 @@ Arc-style spaces inside one window: each space is its own tab list, switched wit
   - Remembers the last active tab per space and restores it on switch.
 - **Empty spaces:** a space keeps a hidden placeholder tab when its last tab closes (`KeepSpacesAfterClosing` in `TabStripModel::ExecuteCloseTabs`). The placeholder does not self-close while it is the only tab in its group, and restored placeholders are re-marked from their blank-page URL.
 - **Space bar (`SpaceBarView`):** 40 high at the bottom of the sidebar. Space icons (28 buttons, 18 glyph, 6 apart) centred; New Space (+) on the right. Active space uses `kColorSysOnSurface`, others `kColorToolbarButtonIcon`. Right-click: Edit Space, Delete Space.
+  - Past 3 spaces, only 3 icons show, a window that keeps the active space in the middle where it can. No chevrons: hovering shows the rest, and Option+Cmd+Left/Right still steps through spaces.
+  - Hovering the 3 icons for 120 ms spreads every space across the bar while Downloads and New fade out; the gap, then the buttons, shrink when they do not fit. Leaving the bar collapses it over 160 ms, and hidden icons shrink away at the edge of the shown ones. Reduced motion skips the animation.
 - **Editor (`SpaceEditorBubble`):** name field above an 8-column grid of the 40 space glyphs; changes apply live. Opens after creating a space.
 - **Switching:** click, Ctrl+1..9, or a two-finger horizontal swipe on the sidebar (`VerticalTabStripFocusSwipeController` rotates spaces, no wrap). The tab list slides in from the swipe direction (28, 220ms, ease-out) and fades in.
 - **Group chrome:** space groups have no header, unfocus row or group line in the vertical strip, and do not tint the window (`UpdateFocusModeTheme` skips them).
 - **Glyphs:** `components/vector_icons/helium_space_*.icon`, a 20 canvas with 1.5 strokes, round caps; registry in `space_icons.cc`.
+
+### Split view (`SplitGroup` in `Model.swift`, `app/Sources/SplitView.swift`)
+
+Arc-style splits: 2 to 4 tabs on screen at once, side by side or stacked.
+
+- **Model:** a `SplitGroup` on the space lists its tabs in pane order, with orientation, pane fractions and the last focused pane. The tabs keep their own places in the sidebar, next to each other; `Space.normalizeSplits` regathers them where the first one sits, drops tabs that left (closed, archived, made a favorite) and dissolves a split under 2 panes. Favorites cannot join a split.
+- **Placement:** a new split sits where the current tab was, so splitting a pinned tab makes a pinned split; tabs joining it are pinned or unpinned to match.
+- **Panes:** each pane is its own rounded card (`ContentCardView`), 8 apart, with the frame showing between; the outer card goes clear (`isClear`). The focused pane has a 1.5 outline at `0x48`. The URL pill, find, reload, history and Cmd+W act on the focused pane; clicking into a pane focuses it.
+- **Resizing:** drag the gap between panes (no pane under 15%); double-click it to even them out.
+- **Resize pill:** every seam, framed or frameless, shows a white pill (4 by 36, widening to 6 on hover or drag, with a soft shadow so it reads on any page) that drags to resize.
+- **Frameless:** panes meet edge to edge with square corners and no gap; the seam's grab area reaches 5 into each pane.
+- **Sidebar:** a split is one row of chips, one per pane (favicon and title, 4 apart, each filled with the hover fill; the focused pane's chip takes the active fill while the split is active). The favicon sits 8 in from the chip's left edge and never moves; the title takes whatever room is left and hides under 20. Hovering the row shows a close button at the right of every chip, which closes that pane; chips under 56 wide (favicon and close button can't sit side by side) never show it, as in Arc. Clicking a chip opens that pane; middle-click closes the whole split; dragging the row moves the split.
+- **Drag to split:** dropping a sidebar tab on the middle half of another tab's row (highlighted with the active fill) splits the two, or adds the tab to that row's split if it has room. The pointer's side picks the slot: left of a pane's middle lands before it, right lands after. While hovering, the row splits into its panes plus a bright empty card (white `0x50`) in the landing slot. The row's outer quarters still reorder. A tab already in a split, a favorite, or a page with no address onto a pinned tab does not offer it.
+- **Making a split:** Ctrl+Shift+= opens the command bar for a new pane; "Open in Split View" on a tab's menu; Cmd-click 2 to 4 tabs, then "Add Split View"; or drag a tab from the sidebar onto the left or right half of the page.
+- **Leaving:** Ctrl+Shift+- closes the focused pane, and the last one left becomes a normal tab. "Separate Split View" turns every pane back into a tab; "Stack Vertically"/"Show Side by Side" (Tabs › Rotate Split View) switches orientation.
+- **Switching:** Cmd+Option+Up/Down and Cmd+1 to 9 count a split once, landing on its last focused pane.
+- **Persistence:** `SavedSpace.splits`, members indexed like `active` (pinned tabs, then saved Today tabs).
 
 ### Hairline separator (`helium/controls/`)
 

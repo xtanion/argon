@@ -105,6 +105,8 @@ final class ContentCardView: NSView {
     }
     // Set while the frame is translucent, so the empty card stays solid instead of showing the desktop.
     var solidBase: NSColor? { didSet { if solidBase != oldValue { updateLayer() } } }
+    // Set while the card hosts a split, whose panes draw their own cards with the frame showing between them.
+    var isClear = false { didSet { if isClear != oldValue { updateLayer() } } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -123,7 +125,9 @@ final class ContentCardView: NSView {
     override func updateLayer() {
         layer?.cornerRadius = isFullBleed || roundedCorners.isEmpty ? 0 : Metrics.cardRadius
         layer?.maskedCorners = roundedCorners
-        if let solidBase {
+        if isClear {
+            layer?.backgroundColor = nil
+        } else if let solidBase {
             layer?.backgroundColor = Palette.opaque(Palette.placeholder, on: solidBase, appearance: effectiveAppearance).cgColor
         } else {
             layer?.backgroundColor = Palette.placeholder.cgColor
@@ -183,15 +187,73 @@ final class FrameBackdropView: NSView {
     }
 }
 
+// Covers the whole gap between the sidebar and the page, plus a little of the page edge,
+// so a press there resizes instead of moving the window. As in Arc, a grey bar appears in
+// the gap after a short hover, and stays while dragging.
 @MainActor
-final class SidebarResizeHandle: NSView {
+final class SidebarResizeHandle: HoverView {
+    static let overlap: CGFloat = 3
     var onDrag: ((CGFloat) -> Void)?
     var onEnd: (() -> Void)?
+    var mirrored = false { didSet { if mirrored != oldValue { needsLayout = true } } }
+    var bottomInset: CGFloat = 0 { didSet { if bottomInset != oldValue { needsLayout = true } } }
+    private let bar = NSView()
+    private var dragging = false
+    private var revealWork: DispatchWorkItem?
 
-    override var mouseDownCanMoveWindow: Bool { false }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        bar.wantsLayer = true
+        bar.alphaValue = 0
+        addSubview(bar)
+    }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .resizeLeftRight)
+    }
+
+    override func updateLayer() {
+        bar.layer?.backgroundColor = cg(Palette.white(0x80))
+    }
+
+    override func layout() {
+        super.layout()
+        let width: CGFloat = 3
+        let gap = bounds.width - Self.overlap
+        let gapStart: CGFloat = mirrored ? Self.overlap : 0
+        bar.frame = NSRect(x: gapStart + (gap - width) / 2, y: 0, width: width, height: max(0, bounds.height - bottomInset))
+        bar.layer?.cornerRadius = width / 2
+    }
+
+    override func hoverChanged() {
+        revealWork?.cancel()
+        revealWork = nil
+        guard isHovered else {
+            if !dragging { reveal(false) }
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in self?.reveal(true) }
+        revealWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    private func reveal(_ visible: Bool) {
+        let alpha: CGFloat = visible ? 1 : 0
+        guard bar.alphaValue != alpha else { return }
+        guard !Motion.reduced else {
+            bar.alphaValue = alpha
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.15
+            bar.animator().alphaValue = alpha
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        dragging = true
+        revealWork?.cancel()
+        reveal(true)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -199,7 +261,11 @@ final class SidebarResizeHandle: NSView {
         onDrag?(superview.convert(event.locationInWindow, from: nil).x)
     }
 
-    override func mouseUp(with event: NSEvent) { onEnd?() }
+    override func mouseUp(with event: NSEvent) {
+        dragging = false
+        if !isHovered { reveal(false) }
+        onEnd?()
+    }
 }
 
 // Geometry-only tracking region: never hit-tested, so clicks pass through.
@@ -402,7 +468,10 @@ final class RootView: NSView {
             let hidden = dockFromPeek ? floating : NSRect(x: -w, y: 0, width: w, height: h)
             sidebar.frame = mirrored(Self.lerp(hidden, docked, dockProgress))
             card.frame = mirrored(Self.lerp(fullCard, dockedCard, dockProgress).integral)
-            resizeHandle.frame = mirrored(NSRect(x: w - 3, y: Metrics.titlebarHeight, width: 6, height: h - Metrics.titlebarHeight))
+            let overlap = SidebarResizeHandle.overlap
+            resizeHandle.frame = mirrored(NSRect(x: w - Metrics.padding, y: Metrics.titlebarHeight, width: Metrics.padding + overlap, height: h - Metrics.titlebarHeight))
+            resizeHandle.mirrored = sidebarOnRight
+            resizeHandle.bottomInset = edge
         }
         edgeTracker.frame = mirrored(NSRect(x: 0, y: 0, width: inset + 4, height: h))
         let reach = sidebarOnRight ? bounds.width - sidebar.frame.minX : sidebar.frame.maxX

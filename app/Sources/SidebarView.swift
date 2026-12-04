@@ -1845,7 +1845,6 @@ final class SplitSegmentView: NSView {
     var showsClose = false {
         didSet {
             guard showsClose != oldValue else { return }
-            closeButton.isHidden = !showsClose
             needsLayout = true
         }
     }
@@ -1917,16 +1916,16 @@ final class SplitSegmentView: NSView {
         let h = bounds.height
         let icon = Metrics.faviconSize
         let closeSize = Metrics.iconFrame
-        closeButton.frame = NSRect(x: bounds.width - 2 - closeSize, y: (h - closeSize) / 2, width: closeSize, height: closeSize)
-        let right = closeButton.isHidden ? bounds.width - 6 : closeButton.frame.minX - 2
-        // Narrow panes show only their favicon, centred in the space left of the close button.
-        let showsTitle = right >= icon + 40
-        titleLabel.isHidden = placeholder || !showsTitle
+        // The favicon never moves. The title takes what room is left, and chips too narrow
+        // for the favicon and the close button side by side never show the close button.
+        iconView.frame = NSRect(x: 8, y: (h - icon) / 2, width: icon, height: icon)
         iconView.isHidden = placeholder
-        let iconX = showsTitle ? 8 : max(2, (right - icon) / 2)
-        iconView.frame = NSRect(x: iconX, y: (h - icon) / 2, width: icon, height: icon)
+        closeButton.frame = NSRect(x: bounds.width - 2 - closeSize, y: (h - closeSize) / 2, width: closeSize, height: closeSize)
+        closeButton.isHidden = !showsClose || closeButton.frame.minX < iconView.frame.maxX + 6
+        let right = closeButton.isHidden ? bounds.width - 6 : closeButton.frame.minX - 2
         let titleX = iconView.frame.maxX + 8
         titleLabel.frame = NSRect(x: titleX, y: (h - 17) / 2, width: max(0, right - titleX), height: 17)
+        titleLabel.isHidden = placeholder || titleLabel.frame.width < 20
     }
 }
 

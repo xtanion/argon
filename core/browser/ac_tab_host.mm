@@ -52,6 +52,7 @@
 #import "argon_core/browser/ac_permission_prompt.h"
 #include "third_party/blink/public/mojom/frame/fullscreen.mojom.h"
 #include "ui/base/window_open_disposition.h"
+#include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/mac/coordinate_conversion.h"
 #include "ui/views/widget/widget.h"
 
@@ -403,6 +404,14 @@ void ACTabHost::OnFaviconUpdated(favicon::FaviconDriver* favicon_driver,
 content::KeyboardEventProcessingResult ACTabHost::PreHandleKeyboardEvent(
     content::WebContents* source,
     const input::NativeWebKeyboardEvent& event) {
+  // Escape leaves page fullscreen before the page sees it, as Chrome's
+  // ExclusiveAccessManager does; pages never get to handle it themselves.
+  if (fullscreen_ && source == contents_.get() &&
+      event.windows_key_code == ui::VKEY_ESCAPE &&
+      event.GetType() == blink::WebInputEvent::Type::kRawKeyDown) {
+    contents_->ExitFullscreen(/*will_cause_resize=*/true);
+    return content::KeyboardEventProcessingResult::HANDLED;
+  }
   NSEvent* ns_event = event.os_event.Get();
   if (ns_event.type != NSEventTypeKeyDown) {
     return content::KeyboardEventProcessingResult::NOT_HANDLED;

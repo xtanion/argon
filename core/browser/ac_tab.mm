@@ -487,6 +487,12 @@ void CloseAllTabs() {
   self.webContents->Stop();
 }
 
+- (void)exitFullscreen {
+  if (self.webContents->IsFullscreen()) {
+    self.webContents->ExitFullscreen(/*will_cause_resize=*/true);
+  }
+}
+
 - (void)focus {
   self.webContents->Focus();
 }

@@ -122,6 +122,7 @@ final class LittleWindowController: NSWindowController, NSWindowDelegate, Browse
 
     func windowDidResize(_ notification: Notification) { rememberFrame() }
     func windowDidMove(_ notification: Notification) { rememberFrame() }
+    func windowDidExitFullScreen(_ notification: Notification) { tab.tab?.exitFullscreen() }
 
     private func refreshHeader() {
         let host = tab.url.flatMap(LinkRouter.displayHost(of:)) ?? ""

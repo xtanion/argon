@@ -1622,6 +1622,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
         if root.contentFullscreen {
             root.contentFullscreen = false
             enteredFullscreenForContent = false
+            activeTab?.tab?.exitFullscreen()
         }
     }
 

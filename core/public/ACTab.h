@@ -164,6 +164,7 @@ NS_SWIFT_NAME(Tab)
 - (void)goForward;
 - (void)reload;
 - (void)stop;
+- (void)exitFullscreen;
 - (void)focus;
 - (void)close;
 - (void)reloadBypassingCache;

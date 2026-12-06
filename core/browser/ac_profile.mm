@@ -13,13 +13,16 @@
 #include "chrome/browser/download/download_core_service_factory.h"
 #include "chrome/browser/predictors/loading_predictor.h"
 #include "chrome/browser/predictors/loading_predictor_factory.h"
+#include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/common/pref_names.h"
 #include "components/download/content/public/all_download_item_notifier.h"
 #include "components/download/public/common/download_item.h"
+#include "components/prefs/pref_service.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
 #include "content/public/browser/download_manager.h"
@@ -34,6 +37,21 @@
 @end
 
 namespace {
+
+// Chromium drops session cookies at launch (YouTube's theatre mode, for one)
+// unless the profile restores its last session. The app restores its own tabs,
+// so it always does. Takes effect from the next launch, since the cookie store
+// has already loaded by the time the profile is handed to us.
+void RestoreSessionCookiesOnLaunch(Profile* profile) {
+  PrefService* prefs = profile->GetPrefs();
+  const PrefService::Preference* pref =
+      prefs->FindPreference(prefs::kRestoreOnStartup);
+  if (!pref || !pref->IsDefaultValue() || !pref->IsUserModifiable()) {
+    return;
+  }
+  prefs->SetInteger(prefs::kRestoreOnStartup,
+                    SessionStartupPref::kPrefValueLast);
+}
 
 class DownloadObserver : public download::AllDownloadItemNotifier::Observer {
  public:
@@ -101,6 +119,7 @@ class DestructionObserver : public ProfileObserver {
     if (!profile->IsOffTheRecord()) {
       _keepAlive = std::make_unique<ScopedProfileKeepAlive>(
           profile, ProfileKeepAliveOrigin::kBrowserWindow);
+      RestoreSessionCookiesOnLaunch(profile);
     }
     _destructionObserver =
         std::make_unique<DestructionObserver>(self, profile);
